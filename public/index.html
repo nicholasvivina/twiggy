@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en-IN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#eef0e6">
+  <title>Twiggy Genie</title>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Fraunces:opsz,wght@9..144,650&display=swap">
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="/"><span class="mark" aria-hidden="true">✳</span> Twiggy <span>Genie</span></a>
+    <div class="top-actions"><span id="where"></span><button id="profile" type="button">Sign in</button></div>
+  </header>
+  <main class="layout">
+    <section class="conversation" aria-label="Chat with Genie">
+      <div class="scroll" id="scroll">
+        <div class="welcome" id="welcome">
+          <div class="hero-mark" aria-hidden="true">✳</div>
+          <h1>What are you<br>hungry for?</h1>
+          <p>Tell Genie what sounds good, your budget, or what you need to avoid.</p>
+          <div class="prompts">
+            <button type="button">Something spicy under ₹300</button>
+            <button type="button">A light Jain lunch</button>
+            <button type="button">A dessert under ₹150</button>
+          </div>
+        </div>
+        <div id="messages" aria-live="polite"></div>
+      </div>
+      <form id="composer">
+        <label class="sr-only" for="message">Message Genie</label>
+        <input id="message" required maxlength="1600" autocomplete="off" placeholder="What would you like to order?">
+        <button id="send" type="submit">Send <span aria-hidden="true">↑</span></button>
+      </form>
+    </section>
+    <aside class="receipt" aria-label="Shopping cart">
+      <div class="receipt-head"><h2>Your cart</h2><span id="count">0 items</span></div>
+      <div id="items"><p class="muted">Your cart is empty.</p></div>
+      <div class="receipt-total"><span>Total</span><strong id="total">₹0</strong></div>
+      <p id="eta" class="muted"></p>
+      <button id="confirm" class="primary" type="button" hidden>Confirm order</button>
+      <div id="tracking" hidden><h3>Order tracking</h3><ol></ol></div>
+    </aside>
+  </main>
+  <dialog id="account">
+    <form id="account-form">
+      <div class="dialog-head"><h2 id="account-title">Try Genie</h2><button id="close-account" type="button" aria-label="Close">×</button></div>
+      <div id="modes" class="modes">
+        <button type="button" data-mode="demo" aria-pressed="true">Try Genie</button>
+        <button type="button" data-mode="signup" aria-pressed="false">Sign up</button>
+        <button type="button" data-mode="login" aria-pressed="false">Log in</button>
+      </div>
+      <div id="credentials" hidden>
+        <label>Email<input name="email" type="email" autocomplete="email"></label>
+        <label>Password<input name="password" type="password" minlength="8"></label>
+      </div>
+      <div id="fields">
+        <label>Delivery city<select name="city"><option>Bengaluru</option><option>Mumbai</option><option>Delhi</option><option>Hyderabad</option><option>Chennai</option><option>Pune</option></select></label>
+        <label>Diet<select name="diet"><option value="veg">Vegetarian</option><option value="jain">Jain</option><option value="eggetarian">Eggetarian</option><option value="nonveg">No diet restriction</option></select></label>
+        <label>Allergens<input name="allergens" placeholder="For example, peanut, dairy"></label>
+        <label>Usual budget (₹)<input name="budget" type="number" min="1" max="100000" value="500"></label>
+        <details><summary>Use a specific delivery address</summary>
+          <label>Address<input name="address" maxlength="200"></label>
+          <div class="coordinates">
+            <label>Latitude<input name="lat" type="number" min="-90" max="90" step="any"></label>
+            <label>Longitude<input name="lng" type="number" min="-180" max="180" step="any"></label>
+          </div>
+        </details>
+      </div>
+      <p id="account-error" role="alert"></p>
+      <div class="account-actions"><button id="save-account" class="primary" type="submit">Start chatting</button><button id="signout" type="button" hidden>Sign out</button></div>
+    </form>
+  </dialog>
+</body>
+</html>
