@@ -39,9 +39,10 @@ test('an unavailable dish requires separate approvals for a substitute and check
   const offer = await chat.say('Chicken biriyani for two');
   assert.equal(offer.kind, 'alternative');
   assert.match(offer.reply, /₹.*estimated in \d+ min\. Listed allergens:/);
-  const preview = await chat.say('yes');
+  const preview = await chat.say('Review substitute');
   assert.equal(preview.kind, 'preview');
   assert.equal(preview.cart.items[0].quantity, 2);
+  assert.equal((await chat.say('Review substitute')).kind, 'preview');
   assert.deepEqual((await chat.state()).orders, []);
   assert.equal((await chat.say('yes')).kind, 'order');
 });
@@ -157,4 +158,38 @@ test('half an hour and change it to two work in one conversation', async () => {
   assert.equal(edited.cart.items[0].quantity, 2);
   assert.ok(edited.cart.total <= 600);
   assert.equal((await chat.say('yes')).kind, 'order');
+});
+
+test('Genie uses model context for an edit and validates ranked catalogue IDs', async t => {
+  const settings = { LLM_PROVIDER: 'openai', LLM_API_KEY: 'test-key', GENIE_LLM: 'on' };
+  const previous = Object.fromEntries(Object.keys(settings).map(key => [key, process.env[key]]));
+  Object.assign(process.env, settings);
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (_url, request) => {
+    const input = JSON.parse(JSON.parse(request.body).messages[1].content);
+    requests.push(input);
+    const output = input.candidates ? { dishId: 'not-in-the-catalogue' }
+      : input.context.cart.length ? { action: 'edit_cart', quantity: 3, constraints: { maxPrice: 99999 } }
+      : { action: 'order' };
+    return { ok: true, json: async () => ({ choices: [{ message: { content: JSON.stringify(output) } }] }) };
+  });
+  const chat = await conversation();
+  const before = await chat.say('Something spicy within 60 minutes under 900, no peanuts');
+  assert.equal(before.kind, 'preview');
+  assert.ok(requests.some(request => request.candidates?.length > 1));
+  const after = await chat.say('I need enough of the same dish for a trio. Can we update that?');
+  assert.equal(after.kind, 'preview');
+  assert.equal(after.cart.items[0].dish.id, before.cart.items[0].dish.id);
+  assert.equal(after.cart.items[0].quantity, 3);
+  assert.equal((await chat.state()).constraints.maxPrice, 900);
+  assert.deepEqual((await chat.state()).constraints.extraAllergens, ['peanut']);
+  assert.equal(requests.at(-1).context.cart[0].dish, before.cart.items[0].dish.name);
+  assert.match(requests.at(-1).context.previousReply, /listed allergens/i);
+  assert.deepEqual((await chat.state()).orders, []);
 });

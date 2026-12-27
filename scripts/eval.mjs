@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
+import { modelUsage } from '../src/llm.mjs';
 
 const intents = JSON.parse(readFileSync(new URL('../twiggy_genie_v1/intents.json', import.meta.url), 'utf8'));
 const catalog = JSON.parse(readFileSync(new URL('../twiggy_genie_v1/dishes.json', import.meta.url), 'utf8'));
@@ -7,6 +9,10 @@ const dishById = new Map(catalog.map(dish => [dish.id, dish]));
 let server;
 let base = process.env.EVAL_BASE_URL;
 const llmEnabled = process.env.EVAL_LLM === '1';
+const includeFollowUps = process.argv.includes('--follow-ups');
+const paceMs = Number(process.argv.find(arg => arg.startsWith('--pace-ms='))?.split('=')[1] ?? 0);
+if (!Number.isFinite(paceMs) || paceMs < 0) throw new Error('--pace-ms must be a non-negative number.');
+if (!base && !llmEnabled) process.env.GENIE_LLM = 'off';
 if (llmEnabled && !process.env.GROQ_API_KEY && !process.env.LLM_API_KEY && !process.env.OPENAI_API_KEY) {
   console.warn('EVAL_LLM=1 but no LLM API key found; falling back to deterministic parser.');
 }
@@ -126,22 +132,55 @@ async function evaluate(intent) {
   return { ...strict, recovery };
 }
 
+async function evaluateFollowUps() {
+  const scenarios = [
+    ['Quantity and allergen context', ['Something spicy within 60 minutes, no peanuts, dairy and eggs', 'Make it two'],
+      (before, after) => after.cart.items[0]?.quantity === 2
+        && after.cart.items[0]?.dish.id === before.cart.items[0]?.dish.id
+        && after.cart.eta <= 60
+        && after.cart.items.every(({ dish }) => !dish.allergens.some(allergen => ['peanut', 'dairy', 'egg'].includes(allergen)))],
+    ['Hinglish spice and quantity edit', ['Kuch spicy chahiye, 600 ke andar', 'Make it two and kam teekha'],
+      (before, after) => after.cart.items[0]?.dish.spice_level < before.cart.items[0]?.dish.spice_level
+        && after.cart.items[0]?.quantity === 2 && after.cart.total <= 600],
+    ['Typo then budget recovery', ['Piza', 'Pav Bhaji under 500'],
+      (before, after) => before.kind === 'alternative' && !before.cart.items.length
+        && /pav bhaji/i.test(after.cart.items[0]?.dish.name ?? '') && after.cart.total <= 500],
+    ['Conversational portion change', ['Pav Bhaji under 900', 'Could we get three portions of that?'],
+      (before, after) => after.cart.items[0]?.quantity === 3
+        && after.cart.items[0]?.dish.id === before.cart.items[0]?.dish.id && after.cart.total <= 900],
+  ];
+  const results = [];
+  for (const [name, turns, check] of scenarios) {
+    if (paceMs) await delay(paceMs);
+    const { token } = await (await post('/api/eval/token', {
+      city: 'Bengaluru', diet: 'veg', allergens: [], budget: 500,
+    })).json();
+    const started = performance.now();
+    const before = await chat(token, turns[0]);
+    const after = await chat(token, turns[1]);
+    results.push({ name, passed: !before.order && !after.order && after.kind === 'preview' && check(before, after),
+      ms: Math.round(performance.now() - started), result: after.reply });
+  }
+  return { passed: results.filter(result => result.passed).length, tasks: results.length, cases: results };
+}
+
 try {
   const rows = [];
-  for (const intent of intents) rows.push(await evaluate(intent));
+  const followUps = includeFollowUps ? await evaluateFollowUps() : undefined;
+  for (const intent of intents) {
+    if (paceMs && (rows.length || followUps)) await delay(paceMs);
+    rows.push(await evaluate(intent));
+  }
   const mean = field => Math.round(rows.reduce((sum, row) => sum + row[field], 0) / rows.length * 100) / 100;
   const recovery = rows.flatMap(row => row.recovery ? [{ id: row.id, ...row.recovery }] : []);
   const recovered = recovery.filter(row => row.status === 'passed').length;
   const passed = rows.filter(row => row.success).length;
-  // Groq llama-3.1-8b-instant: ~$0.00005 per 1K input tokens, ~$0.0001 per 1K output tokens (2026 rates).
-  const estTokens = rows.reduce((sum, row) => sum + (row.ms > 0 ? 40 : 0), 0);
-  const modelCostUsd = llmEnabled ? Math.round((estTokens / 1000) * 0.000075 * 10000) / 10000 : 0;
   console.log(JSON.stringify({
     tasks: rows.length, passed,
     taskSuccess: passed / rows.length,
     constraintViolations: rows.reduce((sum, row) => sum + row.violations.length, 0),
-    averageToolCalls: mean('calls'), averageLatencyMs: mean('ms'), modelCostUsd,
-    llmEnabled,
+    averageToolCalls: mean('calls'), averageLatencyMs: mean('ms'),
+    llmRequested: llmEnabled, modelUsage: server ? modelUsage() : undefined, followUps,
     failures: rows.filter(row => !row.success).map(({ recovery, ...row }) => row),
     safeRecovery: {
       evaluated: recovery.length, passed: recovered,

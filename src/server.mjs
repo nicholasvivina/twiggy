@@ -106,7 +106,10 @@ app.put('/api/profile', async (req, res) => {
   });
   res.json(profile);
 });
-app.get('/api/chat', async (req, res) => res.json({ messages: (await readUser(req.user)).chat.map(({ message, reply, kind }) => ({ message, reply, kind })) }));
+app.get('/api/chat', async (req, res) => res.json({
+  messages: (await readUser(req.user)).chat.map(({ message, reply, kind, offer, canChangeBudget }) =>
+    ({ message, reply, kind, canReviewSubstitute: Boolean(offer), canChangeBudget })),
+}));
 app.get('/api/cart', async (req, res) => res.json(await callCommerce(req.user, 'view_cart', {})));
 app.get('/api/restaurants', async (req, res) => {
   const { cuisine, query, maxPrice, maxEta, minRating } = req.query;
@@ -139,7 +142,9 @@ app.post('/api/chat', async (req, res) => {
       emit({ type: 'delta', text: part });
       await new Promise(resolve => setTimeout(resolve, 14));
     }
-    emit({ type: 'done', kind: answer.kind, order: answer.order, reply: answer.reply, cart: await callCommerce(req.user, 'view_cart', {}) });
+    const cart = await callCommerce(req.user, 'view_cart', {});
+    emit({ type: 'done', kind: answer.kind, order: answer.order, reply: answer.reply, cart,
+      canReviewSubstitute: Boolean(answer.offer), canChangeBudget: answer.canChangeBudget });
   } catch (error) {
     console.error(error);
     emit({ type: 'error', message: 'Genie couldn’t finish that request. Try again.' });

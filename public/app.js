@@ -177,6 +177,25 @@ async function track(order) {
   }
 }
 
+function renderChatActions(reply, { kind, canReviewSubstitute, canChangeBudget }) {
+  messages.querySelector('.chat-actions')?.remove();
+  const actions = element('div', '', 'chat-actions');
+  function add(label, handler, primary = false) {
+    const button = element('button', label, primary ? 'primary' : undefined);
+    button.type = 'button';
+    button.addEventListener('click', handler);
+    actions.append(button);
+  }
+  if (canReviewSubstitute) add('Review substitute', () => void send('Review substitute'), true);
+  if (kind === 'preview') add('Confirm order', () => void send('yes'), true);
+  if (kind === 'second_confirmation') add('Confirm order over ₹2,000', () => void send('yes'), true);
+  if (canChangeBudget) add('Change budget', () => {
+    input.value = 'Budget ';
+    input.focus();
+  });
+  if (actions.childElementCount) reply.append(actions);
+}
+
 async function send(message) {
   if (!message || byId('send').disabled) return;
   if (!token) {
@@ -186,6 +205,7 @@ async function send(message) {
   }
   byId('send').disabled = true;
   byId('confirm').disabled = true;
+  messages.querySelector('.chat-actions')?.remove();
   input.value = '';
   turn(message, 'user');
   const reply = turn('', 'genie');
@@ -201,6 +221,7 @@ async function send(message) {
       if (event.type === 'done') {
         renderCart(event.cart);
         offerConfirmation(event.kind);
+        renderChatActions(reply, event);
         if (event.order) void track(event.order);
         speak(event.reply);
       }
@@ -259,9 +280,11 @@ async function loadAccount() {
   byId('profile').textContent = 'Profile';
   messages.replaceChildren();
   byId('welcome').hidden = false;
+  const latest = history.messages.at(-1);
   for (const entry of history.messages) {
     turn(entry.message, 'user');
-    turn(entry.reply, 'genie');
+    const reply = turn(entry.reply, 'genie');
+    if (entry === latest) renderChatActions(reply, cart.items.length ? entry : { ...entry, kind: undefined });
   }
   renderCart(cart);
   if (cart.items.length) offerConfirmation(history.messages.at(-1)?.kind);
