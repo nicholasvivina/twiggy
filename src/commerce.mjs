@@ -81,9 +81,9 @@ export const commerceTools = {
     output: z.object({ restaurants: z.array(z.object({
       id, name: z.string(), city: z.string(), cuisine: z.string(), rating: z.number(), dishes: z.array(dishSchema),
     })) }),
-    run(user, { limit, ...filters }) {
+    async run(user, { limit, ...filters }) {
       const groups = new Map();
-      for (const { restaurant, dish } of matches(readUser(user), filters)) {
+      for (const { restaurant, dish } of matches(await readUser(user), filters)) {
         if (!groups.has(restaurant.id) && groups.size < limit) groups.set(restaurant.id, { ...restaurant, dishes: [] });
         const group = groups.get(restaurant.id);
         if (group && group.dishes.length < 5) group.dishes.push(dish);
@@ -95,11 +95,11 @@ export const commerceTools = {
     description: 'Get dishes compatible with the current profile from a restaurant.',
     input: z.object({ restaurantId: id, ...constraints }),
     output: z.object({ restaurantId: id, name: z.string(), isOpen: z.boolean(), dishes: z.array(dishSchema) }),
-    run(user, { restaurantId, ...filters }) {
+    async run(user, { restaurantId, ...filters }) {
       const restaurant = getRestaurant(restaurantId);
       if (!restaurant) throw new RequestError('Restaurant not found.', 404);
       return { restaurantId, name: restaurant.name, isOpen: restaurant.is_open,
-        dishes: matches(readUser(user), { ...filters, restaurantId }).map(({ dish }) => dish) };
+        dishes: matches(await readUser(user), { ...filters, restaurantId }).map(({ dish }) => dish) };
     },
   },
   add_to_cart: {
@@ -135,7 +135,7 @@ export const commerceTools = {
   view_cart: {
     description: 'Read the current cart for this account.',
     input: z.object({}), output: cartSchema,
-    run: user => cart(readUser(user)),
+    run: async user => cart(await readUser(user)),
   },
   preview_order: {
     description: 'Generate an expiring checkout preview. Show its total and wait for explicit user approval. Above INR 2000 ask again and pass highValueConfirmed only after a second approval.',
@@ -156,8 +156,8 @@ export const commerceTools = {
     description: 'Place an order after the user has approved the preview. Requires the current confirmation ID and an additional approval above INR 2000.',
     input: z.object({ confirmationId: id, highValueConfirmed: z.boolean().optional() }),
     output: orderSchema,
-    run(user, { confirmationId, highValueConfirmed }) {
-      const result = updateUser(user, state => {
+    async run(user, { confirmationId, highValueConfirmed }) {
+      const result = await updateUser(user, state => {
         const confirmation = state.confirmation;
         if (!confirmation || confirmation.confirmationId !== confirmationId || confirmation.expiresAt <= Date.now()) {
           throw new RequestError('Preview the current cart and use its unexpired confirmation ID.', 409);
@@ -182,7 +182,7 @@ export const commerceTools = {
     description: 'Get a user-owned order status. Omit orderId to track the latest order.',
     input: z.object({ orderId: id.optional() }),
     output: orderSchema,
-    run: (user, { orderId }) => status(findOrder(readUser(user), orderId)),
+    run: async (user, { orderId }) => status(findOrder(await readUser(user), orderId)),
   },
   cancel_order: {
     description: 'Cancel a user-owned order before it goes out for delivery.',
@@ -201,8 +201,8 @@ export const commerceTools = {
   },
 };
 
-export function callCommerce(user, toolName, input) {
+export async function callCommerce(user, toolName, input) {
   if (!Object.hasOwn(commerceTools, toolName)) throw new RequestError('Tool not found.', 404);
   const tool = commerceTools[toolName];
-  return tool.output.parse(tool.run(user, tool.input.parse(input)));
+  return tool.output.parse(await tool.run(user, tool.input.parse(input)));
 }

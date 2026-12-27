@@ -8,12 +8,12 @@ flowchart LR
   REST[Commerce HTTP API] --> Commerce
   MCP --> Commerce[Commerce rules]
   Commerce --> Catalogue[Official JSON catalogue]
-  Commerce --> SQLite[(Persistent SQLite)]
+  Commerce --> Store[(Neon Postgres or local SQLite)]
 ```
 
 ## Authentication and data
 
-Email accounts use scrypt with a random salt. The server issues random, expiring bearer tokens. The token maps to one account before the server constructs its MCP tool handlers. Tools derive ownership from that binding. SQLite stores the account profile, cart, confirmation, order history, and recent conversation for each user. SQLite transactions serialize mutations, including simultaneous attempts to place the same order.
+Email accounts use scrypt with a random salt. The server issues random, expiring bearer tokens. The token maps to one account before the server constructs its MCP tool handlers. Tools derive ownership from that binding. The database stores the account profile, cart, confirmation, order history, and recent conversation for each user. Neon uses a row lock inside each mutation transaction, so simultaneous attempts to place the same order serialize across Vercel instances. Local SQLite uses an immediate transaction for the same state changes.
 
 The restaurant and dish IDs come from the official dataset. Search uses structured fields and omits free-text restaurant descriptions. It computes ETA from dish prep time and Haversine distance, with a 1.25× route multiplier and 20 km/h travel speed. The city center is the fallback coordinate for profiles without an address.
 

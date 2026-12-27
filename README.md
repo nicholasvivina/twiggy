@@ -66,15 +66,31 @@ The eval script runs all 40 official intents against a locally started HTTP serv
 
 | Metric | Local run |
 | --- | ---: |
-| Task success | 35/40 (87.5%) |
-| Measured constraint violations | 0 |
-| Average MCP calls per intent | 2.38 |
-| Average elapsed time | 323.98 ms |
+| Strict task success | 35/40 (87.5%) |
+| Substitute checkout success on strict misses | 4/5 |
+| Strict success or completed substitute checkout | 39/40 (97.5%) |
+| Measured constraint violations across both checks | 0 |
+| Average MCP calls per strict intent | 2.38 |
+| Average elapsed time per strict intent | 320.77 ms |
 | Model spend | $0 |
 
-Five strict checks failed on catalogue coverage. The available open restaurants had no paneer biryani in Pune (intent 5), no chicken biryani in Delhi or Pune (15 and 29), and no dessert restaurants in Mumbai or Hyderabad (20 and 34). Genie can propose a safe alternative and only adds it after the user accepts the substitution. Intent 5’s second approval is separately exercised with an available dish in the integration test.
+Five strict checks failed on catalogue coverage. The available open restaurants had no paneer biryani in Pune (intent 5), no chicken biryani in Delhi or Pune (15 and 29), and no dessert restaurants in Mumbai or Hyderabad (20 and 34).
+
+The `safeRecovery` report follows the five strict misses. For each actionable substitute, it checks that acceptance produces a populated preview, checkout requires separate approval, totals above ₹2,000 require an additional approval, and the placed order matches the preview and respects dietary, allergen, and explicit price constraints. Intents 5, 15, 20 and 29 completed substitute checkout. Intent 34 had no actionable substitute within its budget and profile constraints. Recovery calls and latency are reported per case.
 
 ## Deploy
+
+For Vercel, import the repository as an Express project and connect your Neon database through Vercel Storage. Confirm the project exposes the pooled Postgres URL as `DATABASE_URL`. The Vercel configuration uses Singapore (`sin1`). The app creates its user and session tables when it first connects. The deployed `/api/health` endpoint checks database initialization.
+
+For local testing against Neon, put the pooled URL in the gitignored `.env.local` file and run `npm start`. Local startup falls back to SQLite when `DATABASE_URL` is absent. The local SQLite database and the Neon database hold independent accounts and orders.
+
+On PowerShell, run the MCP integration test against the configured Postgres branch with:
+
+```powershell
+$env:TEST_POSTGRES = '1'
+node --env-file=.env.local --test test/checkout.test.mjs
+Remove-Item Env:TEST_POSTGRES
+```
 
 Run the included Dockerfile on a single web service with a persistent disk mounted at `/data`. Ensure the service user can write to the volume. Set the health check to `/api/health`, keep the service running, and set `PUBLIC_ORIGIN` to its public HTTPS origin. Set `TRUST_PROXY_HOPS` only when the provider’s reverse proxy topology is known. For a plain Node deployment, set `DATABASE_PATH` to a writable file on the persistent volume and run `npm start`.
 

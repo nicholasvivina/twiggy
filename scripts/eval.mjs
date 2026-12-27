@@ -44,6 +44,52 @@ function auditCart({ items, total }, { profile, expect }) {
   return [...new Set(violations)];
 }
 
+async function evaluateRecovery(token, intent) {
+  const started = performance.now();
+  let calls = 0;
+  const violations = [];
+  const finish = (status, reason) => ({
+    status, reason, calls, ms: Math.round(performance.now() - started), violations: [...new Set(violations)],
+  });
+  const accept = async () => {
+    const result = await chat(token, 'yes');
+    calls += result.calls;
+    violations.push(...auditCart(result.cart, intent));
+    if (result.order) violations.push(...auditCart(result.order.cart, intent));
+    return result;
+  };
+
+  const preview = await accept();
+  if (preview.order) violations.push('order placed on substitute acceptance');
+  if (violations.length) return finish('failed', 'Substitute acceptance violated checkout or cart constraints.');
+  if (preview.kind === 'question' && !preview.cart.items.length) {
+    return finish('unavailable', 'No actionable substitute was offered.');
+  }
+  if (preview.kind !== 'preview' || !preview.cart.items.length) {
+    return finish('failed', 'Accepting the substitute did not produce a populated preview.');
+  }
+  const highValue = preview.cart.total > 2000;
+  if (intent.expect.asks_again_above_2000 && !highValue) {
+    return finish('failed', 'The substitute did not exercise the required high-value confirmation.');
+  }
+  let final = await accept();
+  if (highValue) {
+    if (final.order) violations.push('order placed before second approval');
+    if (final.kind !== 'second_confirmation' || final.order) {
+      return finish('failed', 'The high-value substitute required a second checkout approval.');
+    }
+    final = await accept();
+  }
+  if (final.kind !== 'order' || !final.order) return finish('failed', 'Checkout did not place the approved substitute.');
+  const items = cart => cart.items.map(({ dish, quantity }) => [dish.id, quantity]);
+  if (final.order.cart.total !== preview.cart.total
+    || JSON.stringify(items(final.order.cart)) !== JSON.stringify(items(preview.cart))) {
+    violations.push('placed cart differs from approved preview');
+  }
+  return violations.length ? finish('failed', 'The placed order did not match the approved constraints and preview.')
+    : finish('passed', 'Substitute accepted, preview approved, and matching order placed.');
+}
+
 async function evaluate(intent) {
   const started = performance.now();
   const { token } = await (await post('/api/eval/token', intent.profile)).json();
@@ -69,20 +115,34 @@ async function evaluate(intent) {
       if (final.order) violations.push(...auditCart(final.order.cart, intent));
     }
   }
-  return { id: intent.id, success: checks.every(Boolean) && !violations.length, violations,
+  const strict = { id: intent.id, success: checks.every(Boolean) && !violations.length, violations,
     calls, ms: Math.round(performance.now() - started), result: first.kind, reply: first.reply };
+  const recovery = !strict.success && !violations.length && first.kind === 'alternative' && !first.cart.items.length
+    ? await evaluateRecovery(token, intent) : null;
+  return { ...strict, recovery };
 }
 
 try {
   const rows = [];
   for (const intent of intents) rows.push(await evaluate(intent));
   const mean = field => Math.round(rows.reduce((sum, row) => sum + row[field], 0) / rows.length * 100) / 100;
+  const recovery = rows.flatMap(row => row.recovery ? [{ id: row.id, ...row.recovery }] : []);
+  const recovered = recovery.filter(row => row.status === 'passed').length;
+  const passed = rows.filter(row => row.success).length;
   console.log(JSON.stringify({
-    tasks: rows.length, passed: rows.filter(row => row.success).length,
-    taskSuccess: rows.filter(row => row.success).length / rows.length,
+    tasks: rows.length, passed,
+    taskSuccess: passed / rows.length,
     constraintViolations: rows.reduce((sum, row) => sum + row.violations.length, 0),
     averageToolCalls: mean('calls'), averageLatencyMs: mean('ms'), modelCostUsd: 0,
-    failures: rows.filter(row => !row.success),
+    failures: rows.filter(row => !row.success).map(({ recovery, ...row }) => row),
+    safeRecovery: {
+      evaluated: recovery.length, passed: recovered,
+      unavailable: recovery.filter(row => row.status === 'unavailable').length,
+      failed: recovery.filter(row => row.status === 'failed').length,
+      constraintViolations: recovery.reduce((sum, row) => sum + row.violations.length, 0),
+      strictOrRecovered: passed + recovered,
+      cases: recovery,
+    },
   }, null, 2));
 } finally {
   server?.closeAllConnections();

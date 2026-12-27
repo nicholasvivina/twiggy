@@ -2,7 +2,7 @@ import express from 'express';
 import { z, ZodError } from 'zod';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { fileURLToPath } from 'node:url';
-import { authenticate, createUser, login, profileSchema, readUser, updateUser, RequestError } from './store.mjs';
+import { authenticate, createUser, login, profileSchema, readUser, updateUser, initializeStore, RequestError } from './store.mjs';
 import { callCommerce } from './commerce.mjs';
 import { createMcp } from './mcp.mjs';
 import { rememberTurn, runGenie } from './genie.mjs';
@@ -42,20 +42,23 @@ function limitAccountRequests(req, res, next) {
 }
 if (process.env.TRUST_PROXY_HOPS) app.set('trust proxy', Number(process.env.TRUST_PROXY_HOPS));
 
-app.get('/api/health', (_req, res) => res.json({ ok: true }));
-app.post('/api/eval/token', limitAccountRequests, (req, res) => res.json({ token: createUser(profileSchema.parse(req.body)) }));
-app.post('/api/signup', limitAccountRequests, (req, res) => {
+app.get('/api/health', async (_req, res) => {
+  await initializeStore();
+  res.json({ ok: true });
+});
+app.post('/api/eval/token', limitAccountRequests, async (req, res) => res.json({ token: await createUser(profileSchema.parse(req.body)) }));
+app.post('/api/signup', limitAccountRequests, async (req, res) => {
   const { email, password } = credentials.parse(req.body);
   const profile = profileSchema.parse(req.body.profile);
-  res.status(201).json({ token: createUser(profile, email, password) });
+  res.status(201).json({ token: await createUser(profile, email, password) });
 });
-app.post('/api/login', limitAccountRequests, (req, res) => {
+app.post('/api/login', limitAccountRequests, async (req, res) => {
   const { email, password } = credentials.parse(req.body);
-  res.json({ token: login(email, password) });
+  res.json({ token: await login(email, password) });
 });
 
-function requireUser(req, _res, next) {
-  req.user = authenticate(req.get('authorization'));
+async function requireUser(req, _res, next) {
+  req.user = await authenticate(req.get('authorization'));
   next();
 }
 
@@ -72,10 +75,10 @@ app.all('/mcp', requireUser, async (req, res) => {
 });
 
 app.use('/api', requireUser);
-app.get('/api/profile', (req, res) => res.json(readUser(req.user).profile));
-app.put('/api/profile', (req, res) => {
+app.get('/api/profile', async (req, res) => res.json((await readUser(req.user)).profile));
+app.put('/api/profile', async (req, res) => {
   const profile = profileSchema.parse(req.body);
-  updateUser(req.user, state => {
+  await updateUser(req.user, state => {
     state.profile = profile;
     state.confirmation = null;
     state.cart = [];
@@ -83,18 +86,18 @@ app.put('/api/profile', (req, res) => {
   });
   res.json(profile);
 });
-app.get('/api/chat', (req, res) => res.json({ messages: readUser(req.user).chat.map(({ message, reply, kind }) => ({ message, reply, kind })) }));
-app.get('/api/cart', (req, res) => res.json(callCommerce(req.user, 'view_cart', {})));
-app.get('/api/restaurants', (req, res) => {
+app.get('/api/chat', async (req, res) => res.json({ messages: (await readUser(req.user)).chat.map(({ message, reply, kind }) => ({ message, reply, kind })) }));
+app.get('/api/cart', async (req, res) => res.json(await callCommerce(req.user, 'view_cart', {})));
+app.get('/api/restaurants', async (req, res) => {
   const { cuisine, query, maxPrice, maxEta, minRating } = req.query;
-  res.json(callCommerce(req.user, 'search_restaurants', {
+  res.json(await callCommerce(req.user, 'search_restaurants', {
     cuisine, query, maxPrice: maxPrice === undefined ? undefined : Number(maxPrice),
     maxEta: maxEta === undefined ? undefined : Number(maxEta),
     minRating: minRating === undefined ? undefined : Number(minRating),
   }));
 });
-app.get('/api/restaurants/:id/menu', (req, res) => res.json(callCommerce(req.user, 'get_menu', { restaurantId: req.params.id })));
-app.post('/api/commerce/:tool', (req, res) => res.json(callCommerce(req.user, req.params.tool, req.body ?? {})));
+app.get('/api/restaurants/:id/menu', async (req, res) => res.json(await callCommerce(req.user, 'get_menu', { restaurantId: req.params.id })));
+app.post('/api/commerce/:tool', async (req, res) => res.json(await callCommerce(req.user, req.params.tool, req.body ?? {})));
 
 function stream(res) {
   res.set({ 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no', Connection: 'keep-alive' });
@@ -111,12 +114,12 @@ app.post('/api/chat', async (req, res) => {
   const emit = stream(res);
   try {
     const answer = await runGenie(req.user, message, emit);
-    rememberTurn(req.user, message, answer);
+    await rememberTurn(req.user, message, answer);
     for (const part of answer.reply.match(/\S+\s*/g) ?? []) {
       emit({ type: 'delta', text: part });
       await new Promise(resolve => setTimeout(resolve, 14));
     }
-    emit({ type: 'done', kind: answer.kind, order: answer.order, reply: answer.reply, cart: callCommerce(req.user, 'view_cart', {}) });
+    emit({ type: 'done', kind: answer.kind, order: answer.order, reply: answer.reply, cart: await callCommerce(req.user, 'view_cart', {}) });
   } catch (error) {
     console.error(error);
     emit({ type: 'error', message: 'Genie couldn’t finish that request. Try again.' });
@@ -126,19 +129,27 @@ app.post('/api/chat', async (req, res) => {
   }
 });
 
-app.get('/api/order-events/:id', (req, res) => {
-  let order = callCommerce(req.user, 'track_order', { orderId: req.params.id });
+app.get('/api/order-events/:id', async (req, res) => {
+  let order = await callCommerce(req.user, 'track_order', { orderId: req.params.id });
   const emit = stream(res);
   emit({ type: 'order', order });
   if (['DELIVERED', 'CANCELLED'].includes(order.status)) return res.end();
-  const timer = setInterval(() => {
-    const current = callCommerce(req.user, 'track_order', { orderId: req.params.id });
-    if (current.status === order.status) return;
-    order = current;
-    emit({ type: 'order', order });
-    if (['DELIVERED', 'CANCELLED'].includes(order.status)) res.end();
-  }, 1500);
-  res.on('close', () => clearInterval(timer));
+  async function poll() {
+    try {
+      const current = await callCommerce(req.user, 'track_order', { orderId: req.params.id });
+      if (res.destroyed || res.writableEnded) return;
+      if (current.status !== order.status) {
+        order = current;
+        emit({ type: 'order', order });
+      }
+      if (['DELIVERED', 'CANCELLED'].includes(order.status)) res.end();
+      else timer = setTimeout(poll, 1500);
+    } catch {
+      res.end();
+    }
+  }
+  let timer = setTimeout(poll, 1500);
+  res.on('close', () => clearTimeout(timer));
 });
 
 app.use(express.static(fileURLToPath(new URL('../public/', import.meta.url))));
@@ -158,6 +169,7 @@ app.use((error, req, res, next) => {
 });
 
 export { app };
+export default app;
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const port = Number(process.env.PORT || 3000);
   app.listen(port, () => console.log(`Twiggy Genie is listening on port ${port}`));

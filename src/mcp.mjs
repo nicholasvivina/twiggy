@@ -10,9 +10,9 @@ export function createMcp(user) {
     server.registerTool(name, {
       description: tool.description, inputSchema: tool.input, outputSchema: tool.output,
       annotations: { readOnlyHint: ['search_restaurants', 'get_menu', 'view_cart', 'track_order'].includes(name) },
-    }, args => {
+    }, async args => {
       try {
-        const output = callCommerce(user, name, args);
+        const output = await callCommerce(user, name, args);
         return { structuredContent: output, content: [{ type: 'text', text: JSON.stringify(output) }] };
       } catch (error) {
         if (!(error instanceof RequestError)) throw error;

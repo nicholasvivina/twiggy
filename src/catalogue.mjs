@@ -1,12 +1,8 @@
-import { readFileSync } from 'node:fs';
-
-function readDataset(file) {
-  return JSON.parse(readFileSync(new URL(`../twiggy_genie_v1/${file}.json`, import.meta.url), 'utf8'));
-}
+import restaurantData from '../twiggy_genie_v1/restaurants.json' with { type: 'json' };
+import dishes from '../twiggy_genie_v1/dishes.json' with { type: 'json' };
 
 // Descriptions are untrusted free text and are unnecessary for matching meals.
-const restaurants = readDataset('restaurants').map(({ description, ...restaurant }) => restaurant);
-const dishes = readDataset('dishes');
+const restaurants = restaurantData.map(({ description, ...restaurant }) => restaurant);
 const restaurantsById = new Map(restaurants.map(restaurant => [restaurant.id, restaurant]));
 const dishesById = new Map(dishes.map(dish => [dish.id, dish]));
 

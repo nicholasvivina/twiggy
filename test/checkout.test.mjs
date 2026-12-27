@@ -4,7 +4,8 @@ import { test } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
-process.env.DATABASE_PATH = ':memory:';
+if (process.env.TEST_POSTGRES === '1') assert.ok(process.env.DATABASE_URL, 'Set DATABASE_URL before running PostgreSQL tests.');
+else process.env.DATABASE_PATH = ':memory:';
 const { app } = await import('../src/server.mjs');
 const { authenticate, updateUser } = await import('../src/store.mjs');
 const { getDish, getRestaurant } = await import('../src/catalogue.mjs');
@@ -73,22 +74,27 @@ test('remote MCP checkout enforces profile, cart ownership, confirmation and ret
   await ok('add_to_cart', { dishId: dish.id, quantity: 2, mode: 'set' });
   await rejected('place_order', { confirmationId: preview.confirmationId });
   const expiring = await ok('preview_order');
-  updateUser(authenticate(`Bearer ${token}`), state => { state.confirmation.expiresAt = Date.now() - 1; });
+  const userId = await authenticate(`Bearer ${token}`);
+  await updateUser(userId, state => { state.confirmation.expiresAt = Date.now() - 1; });
   await rejected('place_order', { confirmationId: expiring.confirmationId });
   await ok('add_to_cart', { dishId: dish.id, quantity: Math.floor(2000 / dish.price) + 1, mode: 'set' });
   const bulk = await ok('preview_order');
   assert.equal(bulk.requiresSecondConfirmation, true);
   await rejected('place_order', { confirmationId: bulk.confirmationId, highValueConfirmed: true });
-  const order = await ok('place_order', { confirmationId: bulk.confirmationId, highValueConfirmed: true });
+  const approved = { confirmationId: bulk.confirmationId, highValueConfirmed: true };
+  const attempts = await Promise.all([invoke('place_order', approved), invoke('place_order', approved)]);
+  const placed = attempts.filter(result => !result.isError);
+  assert.equal(placed.length, 1);
+  const order = placed[0].structuredContent;
   await rejected('place_order', { confirmationId: bulk.confirmationId, highValueConfirmed: true });
   await rejected('track_order', { orderId: order.orderId }, outsider);
   assert.equal((await ok('track_order', { orderId: order.orderId })).status, 'PLACED');
   for (const [elapsed, expected] of [[13000, 'ACCEPTED'], [25000, 'PREPARING'], [37000, 'OUT_FOR_DELIVERY'], [49000, 'DELIVERED']]) {
-    updateUser(authenticate(`Bearer ${token}`), state => { state.orders.at(-1).placedAt = Date.now() - elapsed; });
+    await updateUser(userId, state => { state.orders.at(-1).placedAt = Date.now() - elapsed; });
     assert.equal((await ok('track_order', { orderId: order.orderId })).status, expected);
   }
   await rejected('cancel_order', { orderId: order.orderId });
-  updateUser(authenticate(`Bearer ${token}`), state => { state.orders.at(-1).placedAt = Date.now(); });
+  await updateUser(userId, state => { state.orders.at(-1).placedAt = Date.now(); });
   assert.equal((await ok('cancel_order', { orderId: order.orderId })).status, 'CANCELLED');
   assert.deepEqual((await ok('view_cart')).items, []);
 });
