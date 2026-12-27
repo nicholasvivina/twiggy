@@ -37,20 +37,20 @@ function cart(state, validate = false) {
     const restaurant = getRestaurant(dish.restaurant_id);
     const eta = deliveryEta(dish, restaurant, state.profile.address);
     if (validate) {
-      if (!restaurant.is_open) throw new RequestError('This restaurant is closed.');
-      if (restaurant.city !== state.profile.city) throw new RequestError('This restaurant is outside your delivery city.');
+      if (!restaurant.is_open) throw new RequestError('This restaurant is closed.', 409, 'CLOSED_RESTAURANT');
+      if (restaurant.city !== state.profile.city) throw new RequestError('This restaurant is outside your delivery city.', 409, 'CITY_MISMATCH');
       const rejection = dishRejection(state.profile, dish, state.constraints.extraAllergens);
-      if (rejection === 'DIET') throw new RequestError(`${dish.name} conflicts with your diet.`);
-      if (rejection === 'ALLERGEN') throw new RequestError(`${dish.name} conflicts with an allergen restriction.`);
+      if (rejection === 'DIET') throw new RequestError(`${dish.name} conflicts with your diet.`, 409, 'DIET_CONFLICT');
+      if (rejection === 'ALLERGEN') throw new RequestError(`${dish.name} conflicts with an allergen restriction.`, 409, 'ALLERGEN_CONFLICT');
       if (state.constraints.diet && dishRejection({ diet: state.constraints.diet, allergens: [] }, dish)) {
-        throw new RequestError(`${dish.name} conflicts with the diet requested for this cart.`);
+        throw new RequestError(`${dish.name} conflicts with the diet requested for this cart.`, 409, 'DIET_CONFLICT');
       }
-      if (eta > state.constraints.maxEta) throw new RequestError(`${dish.name} exceeds your delivery time limit.`);
+      if (eta > state.constraints.maxEta) throw new RequestError(`${dish.name} exceeds your delivery time limit.`, 409, 'ETA_EXCEEDED');
     }
     return { dish: { ...dish, eta }, quantity };
   });
   const total = items.reduce((sum, item) => sum + item.dish.price * item.quantity, 0);
-  if (validate && total > state.constraints.maxPrice) throw new RequestError('The cart exceeds your stated budget.');
+  if (validate && total > state.constraints.maxPrice) throw new RequestError('The cart exceeds your stated budget.', 409, 'BUDGET_EXCEEDED');
   return {
     items, total, eta: Math.max(0, ...items.map(item => item.dish.eta)),
     restaurantId: items[0]?.dish.restaurant_id ?? null, defaultBudget: state.profile.budget,
@@ -65,7 +65,7 @@ function matches(state, args, options) {
 
 function findOrder(state, orderId) {
   const order = orderId ? state.orders.find(order => order.orderId === orderId) : state.orders.at(-1);
-  if (!order) throw new RequestError('Order not found.', 404);
+  if (!order) throw new RequestError('Order not found.', 404, 'ORDER_NOT_FOUND');
   return order;
 }
 
@@ -99,7 +99,7 @@ export const commerceTools = {
     output: z.object({ restaurantId: id, name: z.string(), isOpen: z.boolean(), dishes: z.array(dishSchema) }),
     async run(user, { restaurantId, veg, vegOnly, ...filters }) {
       const restaurant = getRestaurant(restaurantId);
-      if (!restaurant) throw new RequestError('Restaurant not found.', 404);
+      if (!restaurant) throw new RequestError('Restaurant not found.', 404, 'RESTAURANT_NOT_FOUND');
       const vegFilter = veg === true || vegOnly === true;
       return { restaurantId, name: restaurant.name, isOpen: restaurant.is_open,
         dishes: matches(await readUser(user), vegFilter ? { ...filters, restaurantId, diet: 'veg' } : { ...filters, restaurantId },
@@ -112,19 +112,19 @@ export const commerceTools = {
       mode: z.enum(['add', 'set']).default('add'), replaceDishId: id.optional(), ...constraints }),
     output: cartSchema,
     run(user, { dishId, quantity, mode, replaceDishId, ...filters }) {
-      if (!getDish(dishId)) throw new RequestError('Dish not found.', 404);
+      if (!getDish(dishId)) throw new RequestError('Dish not found.', 404, 'DISH_NOT_FOUND');
       return updateUser(user, state => {
         if (replaceDishId && !state.cart.some(item => item.dishId === replaceDishId)) {
-          throw new RequestError('The dish to swap is no longer in your cart.');
+          throw new RequestError('The dish to swap is no longer in your cart.', 409, 'SWAP_TARGET_MISSING');
         }
         if (replaceDishId) state.cart = state.cart.filter(item => item.dishId !== replaceDishId);
         const existing = state.cart.find(item => item.dishId === dishId);
         const count = mode === 'add' && quantity ? quantity + (existing?.quantity ?? 0) : quantity;
-        if (count > 100) throw new RequestError('Choose at most 100 portions of a dish.');
+        if (count > 100) throw new RequestError('Choose at most 100 portions of a dish.', 409, 'QUANTITY_LIMIT');
         state.cart = state.cart.filter(item => item.dishId !== dishId);
         if (count) state.cart.push({ dishId, quantity: count });
         if (new Set(state.cart.map(item => getDish(item.dishId).restaurant_id)).size > 1) {
-          throw new RequestError('One order can contain dishes from one restaurant.');
+          throw new RequestError('One order can contain dishes from one restaurant.', 409, 'SINGLE_RESTAURANT_CART');
         }
         const previous = state.constraints;
         state.constraints = state.cart.length ? {
@@ -148,7 +148,7 @@ export const commerceTools = {
     run(user) {
       return updateUser(user, state => {
         const preview = cart(state, true);
-        if (!preview.items.length) throw new RequestError('Add a dish before previewing checkout.');
+        if (!preview.items.length) throw new RequestError('Add a dish before previewing checkout.', 409, 'EMPTY_CART');
         const confirmation = { confirmationId: randomUUID(), expiresAt: Date.now() + 5 * 60000,
           requiresSecondConfirmation: preview.total > 2000 };
         state.confirmation = confirmation;
@@ -163,8 +163,11 @@ export const commerceTools = {
     async run(user, { confirmationId, highValueConfirmed }) {
       const result = await updateUser(user, state => {
         const confirmation = state.confirmation;
-        if (!confirmation || confirmation.confirmationId !== confirmationId || confirmation.expiresAt <= Date.now()) {
-          throw new RequestError('Preview the current cart and use its unexpired confirmation ID.', 409);
+        if (!confirmation || confirmation.confirmationId !== confirmationId) {
+          throw new RequestError('Preview the current cart and use its confirmation ID.', 409, 'INVALID_CONFIRMATION');
+        }
+        if (confirmation.expiresAt <= Date.now()) {
+          throw new RequestError('Preview has expired. Generate a new confirmation before placing.', 409, 'EXPIRED_PREVIEW');
         }
         const preview = cart(state, true);
         if (preview.total > 2000 && (!confirmation.firstApproval || highValueConfirmed !== true)) {
@@ -178,7 +181,7 @@ export const commerceTools = {
         state.confirmation = null;
         return status(order);
       });
-      if (!result) throw new RequestError('This order is above ₹2,000. Ask for a second approval before placing it.', 409);
+      if (!result) throw new RequestError('This order is above ₹2,000. Ask for a second approval before placing it.', 409, 'HIGH_VALUE_CONFIRMATION_REQUIRED');
       return result;
     },
   },
@@ -196,7 +199,7 @@ export const commerceTools = {
       return updateUser(user, state => {
         const order = findOrder(state, orderId);
         if (['OUT_FOR_DELIVERY', 'DELIVERED'].includes(status(order).status)) {
-          throw new RequestError('This order has already gone out for delivery.', 409);
+          throw new RequestError('This order has already gone out for delivery.', 409, 'ORDER_NOT_CANCELABLE');
         }
         order.cancelled = true;
         return status(order);

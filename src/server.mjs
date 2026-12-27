@@ -2,8 +2,9 @@ import express from 'express';
 import { z, ZodError } from 'zod';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { fileURLToPath } from 'node:url';
+import { randomUUID } from 'node:crypto';
 import { authenticate, createUser, login, profileSchema, readUser, updateUser, initializeStore, RequestError } from './store.mjs';
-import { callCommerce } from './commerce.mjs';
+import { callCommerce, commerceTools } from './commerce.mjs';
 import { createMcp } from './mcp.mjs';
 import { rememberTurn, runGenie } from './genie.mjs';
 
@@ -17,6 +18,13 @@ app.use((req, res, next) => {
     'Content-Security-Policy': "default-src 'self'; frame-ancestors 'none'; font-src 'self' https://fonts.gstatic.com; style-src 'self' https://fonts.googleapis.com",
   });
   if (req.path.startsWith('/api/') || req.path === '/mcp') res.set('Cache-Control', 'no-store');
+  next();
+});
+
+// Correlation ID for tracing requests through logs and error responses.
+app.use((req, res, next) => {
+  req.requestId = req.get('x-request-id') || randomUUID();
+  res.set('X-Request-ID', req.requestId);
   next();
 });
 
@@ -72,6 +80,18 @@ app.all('/mcp', requireUser, async (req, res) => {
   res.on('close', () => { void server.close(); });
   await server.connect(transport);
   await transport.handleRequest(req, res, req.body);
+});
+
+// Public tool schema discovery for MCP clients (no auth needed to inspect capabilities).
+app.get('/api/mcp-tools', async (_req, res) => {
+  const tools = Object.entries(commerceTools).map(([name, tool]) => ({
+    name,
+    description: tool.description,
+    inputSchema: tool.input,
+    outputSchema: tool.output,
+    readOnly: ['search_restaurants', 'get_menu', 'view_cart', 'track_order'].includes(name),
+  }));
+  res.json({ tools, count: tools.length });
 });
 
 app.use('/api', requireUser);
@@ -154,18 +174,31 @@ app.get('/api/order-events/:id', async (req, res) => {
 
 app.use(express.static(fileURLToPath(new URL('../public/', import.meta.url))));
 app.use((_req, res) => res.status(404).json({ error: 'Route not found.' }));
-app.use((error, req, res, next) => {
-  if (res.headersSent) return next(error);
+function structuredError(error, requestId) {
   const validation = error instanceof ZodError;
   const code = validation ? 400 : error.status ?? 500;
+  const errCode = validation ? 'VALIDATION_ERROR' : (error.code ?? 'REQUEST_ERROR');
   const message = validation ? error.issues.map(issue => `${issue.path.join('.')}: ${issue.message}`).join(', ')
     : code >= 500 ? 'Unexpected server error.' : error.message;
-  if (code >= 500) console.error(error);
-  if (req.path === '/mcp') {
-    if (code === 401) res.set('WWW-Authenticate', 'Bearer');
-    return res.status(code).json({ jsonrpc: '2.0', id: req.body?.id ?? null, error: { code: -32000, message } });
+  return { status: code, errCode, message };
+}
+
+app.use((error, req, res, next) => {
+  if (res.headersSent) return next(error);
+  const { status, errCode, message } = structuredError(error, req.requestId);
+  const body = { error: { code: errCode, message, requestId: req.requestId } };
+  if (status >= 500) {
+    console.error(`[${req.requestId}]`, error);
   }
-  res.status(code).json({ error: message });
+  if (req.path === '/mcp') {
+    if (status === 401) res.set('WWW-Authenticate', 'Bearer');
+    return res.status(status).json({
+      jsonrpc: '2.0',
+      id: req.body?.id ?? null,
+      error: { code: -32000, message, data: { code: errCode, requestId: req.requestId } },
+    });
+  }
+  res.status(status).json(body);
 });
 
 export { app };

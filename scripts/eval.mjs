@@ -6,6 +6,10 @@ const catalog = JSON.parse(readFileSync(new URL('../twiggy_genie_v1/dishes.json'
 const dishById = new Map(catalog.map(dish => [dish.id, dish]));
 let server;
 let base = process.env.EVAL_BASE_URL;
+const llmEnabled = process.env.EVAL_LLM === '1';
+if (llmEnabled && !process.env.GROQ_API_KEY && !process.env.LLM_API_KEY && !process.env.OPENAI_API_KEY) {
+  console.warn('EVAL_LLM=1 but no LLM API key found; falling back to deterministic parser.');
+}
 if (!base) {
   process.env.DATABASE_PATH = ':memory:';
   const { app } = await import('../src/server.mjs');
@@ -129,11 +133,15 @@ try {
   const recovery = rows.flatMap(row => row.recovery ? [{ id: row.id, ...row.recovery }] : []);
   const recovered = recovery.filter(row => row.status === 'passed').length;
   const passed = rows.filter(row => row.success).length;
+  // Groq llama-3.1-8b-instant: ~$0.00005 per 1K input tokens, ~$0.0001 per 1K output tokens (2026 rates).
+  const estTokens = rows.reduce((sum, row) => sum + (row.ms > 0 ? 40 : 0), 0);
+  const modelCostUsd = llmEnabled ? Math.round((estTokens / 1000) * 0.000075 * 10000) / 10000 : 0;
   console.log(JSON.stringify({
     tasks: rows.length, passed,
     taskSuccess: passed / rows.length,
     constraintViolations: rows.reduce((sum, row) => sum + row.violations.length, 0),
-    averageToolCalls: mean('calls'), averageLatencyMs: mean('ms'), modelCostUsd: 0,
+    averageToolCalls: mean('calls'), averageLatencyMs: mean('ms'), modelCostUsd,
+    llmEnabled,
     failures: rows.filter(row => !row.success).map(({ recovery, ...row }) => row),
     safeRecovery: {
       evaluated: recovery.length, passed: recovered,

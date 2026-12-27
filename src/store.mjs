@@ -75,9 +75,10 @@ export const profileSchema = z.object({
 });
 
 export class RequestError extends Error {
-  constructor(message, status = 400) {
+  constructor(message, status = 400, code = 'REQUEST_ERROR') {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 

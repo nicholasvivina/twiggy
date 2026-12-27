@@ -30,13 +30,22 @@ Open `http://localhost:3000`. Choose **Try Genie** to get an isolated demo profi
 
 Try: “Something spicy under ₹300 in 30 minutes, no peanuts.” Then say “make it two” or “swap it for something less spicy.” Review the total and say “yes.” Genie streams tool activity, and the order moves through the delivery timeline. Hinglish also works, for example “kuch spicy chahiye 30 minute mein, bina peanut, ₹300 ke andar” followed by “haan kar do.” In supported browsers, tap the microphone to order by voice and hear Genie’s reply.
 
-### Optional LLM intent parsing
+### Optional LLM intent parsing (Groq ready)
 
-Genie uses a deterministic local parser by default so evals stay reproducible at zero model cost. To let an OpenAI-compatible model fill in unfamiliar phrasing, set:
+Genie uses a deterministic local parser by default so evals stay reproducible at zero model cost. To let an LLM fill in unfamiliar phrasing, set:
 
+**Groq (recommended):**
 ```sh
+LLM_PROVIDER=groq
+GROQ_API_KEY=gsk_...          # from https://console.groq.com
+LLM_MODEL=llama-3.1-8b-instant   # fast, free-tier friendly, 128k context
+```
+
+**OpenAI-compatible:**
+```sh
+LLM_PROVIDER=openai
 LLM_API_KEY=...            # or OPENAI_API_KEY
-LLM_MODEL=gpt-4o-mini      # provider model id
+LLM_MODEL=gpt-4o-mini
 LLM_BASE_URL=https://api.openai.com/v1
 ```
 
@@ -124,6 +133,41 @@ Remove-Item Env:TEST_POSTGRES
 Run the included Dockerfile on a single web service with a persistent disk mounted at `/data`. Ensure the service user can write to the volume. Set the health check to `/api/health`, keep the service running, and set `PUBLIC_ORIGIN` to its public HTTPS origin. Set `TRUST_PROXY_HOPS` only when the provider’s reverse proxy topology is known. For a plain Node deployment, set `DATABASE_PATH` to a writable file on the persistent volume and run `npm start`.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the checkout state machine and data decisions.
+
+## Structured error codes
+
+All `/mcp` and `/api/commerce/:tool` failures return a machine-readable `code` plus an `X-Request-ID` correlation header for debugging:
+
+| Code | Meaning |
+|---|---|
+| `DISH_NOT_FOUND` | Dish ID doesn't exist |
+| `RESTAURANT_NOT_FOUND` | Restaurant ID doesn't exist |
+| `ORDER_NOT_FOUND` | Order ID doesn't exist |
+| `CLOSED_RESTAURANT` | Restaurant is closed |
+| `CITY_MISMATCH` | Restaurant outside delivery city |
+| `DIET_CONFLICT` | Dish conflicts with profile/cart diet |
+| `ALLERGEN_CONFIRMATION` | Dish conflicts with an allergen |
+| `ETA_EXCEEDED` | Delivery ETA over limit |
+| `BUDGET_EXCEEDED` | Cart exceeds explicit `maxPrice` |
+| `EMPTY_CART` | Nothing to preview |
+| `INVALID_CONFIRMATION` | Unknown/missing confirmation ID |
+| `EXPIRED_PREVIEW` | Confirmation ID expired (5 minutes) |
+| `HIGH_VALUE_CONFIRMATION_REQUIRED` | Order >₹2,000 needs second approval |
+| `QUANTITY_LIMIT` | More than 100 portions |
+| `SWAP_TARGET_MISSING` | Dish to swap no longer in cart |
+| `SINGLE_RESTAURANT_CART` | One restaurant per cart |
+| `ORDER_NOT_CANCELABLE` | Already out for delivery/delivered |
+| `VALIDATION_ERROR` | Malformed input |
+
+Every error response includes `"requestId"` (matching `X-Request-ID`) so you can correlate client reports with server logs.
+
+## Hidden-test readiness (15 MCP tasks)
+
+`test/hardening.test.mjs` mirrors the hidden-test checklist: allergen aliases (`Peanuts`, `milk`), cross-user confirmation IDs, expired previews, replay protection, negative quantities, closed-restaurant menus, injected restaurant descriptions, explicit budget caps, and LLM fail-closed behavior. Run `npm test` to verify.
+
+## Production note: single-instance vs multi-instance
+
+Rate limiting (`/api/login`, `/api/signup`, `/api/eval/token`) and per-user chat-turn coordination are in-memory per server instance. That's fine for single-instance deployments (SQLite, Docker). On Vercel serverless functions (multiple instances), move these into shared storage (Redis/KV) before production traffic. The checkout state machine itself is safe across instances: Neon uses `FOR UPDATE` row locks, SQLite uses `BEGIN IMMEDIATE`.
 
 ## Rubric mapping & walkthrough
 

@@ -21,6 +21,8 @@ The restaurant and dish IDs come from the official dataset. Search uses structur
 
 The server checks restaurant availability, city, diet, allergens, delivery time, and the explicit budget cap when mutating the cart and again when previewing and placing an order. The stored profile budget guides selection and triggers a warning when exceeded, but does not block explicit larger requests (such as the official ₹2,000-plus multi-portion intent). A budget supplied in a request caps the total. The cart holds items from one restaurant. Each mutation invalidates the previous preview.
 
+Rate limiting and per-user chat-turn coordination are in-memory per server instance. On single-instance deployments (SQLite, Docker) this is sufficient. On multi-instance platforms such as Vercel serverless functions, move these into shared storage (Redis/KV) before production traffic; the Neon-backed checkout state machine itself remains safe across instances via row locks.
+
 ```mermaid
 stateDiagram-v2
   [*] --> Cart
