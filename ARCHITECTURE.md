@@ -1,50 +1,70 @@
-# Twiggy Genie architecture
+﻿# Twiggy Genie architecture
+
+The browser chat, MCP clients, and REST callers share the same ordering rules. Genie interprets the conversation and decides which tool to call. The commerce layer validates the cart and places the order.
 
 ```mermaid
 flowchart LR
-  Browser[Genie web chat] -->|Bearer + SSE| Genie[Genie turn handler]
-  Genie -->|In-process MCP client| MCP[Typed MCP tool server]
-  Client[External MCP client] -->|Bearer + Streamable HTTP| MCP
-  REST[Commerce HTTP API] --> Commerce
-  MCP --> Commerce[Commerce rules]
-  Commerce --> Catalogue[Official JSON catalogue]
-  Commerce --> Store[(Neon Postgres or local SQLite)]
+  Browser[Browser chat] --> Genie[Genie]
+  Genie --> Tools[MCP tools]
+  Client[External MCP client] --> Tools
+  REST[REST API] --> Commerce[Commerce rules]
+  Tools --> Commerce
+  Commerce --> Catalogue[Round 2 catalogue]
+  Commerce --> Store[(SQLite or Neon Postgres)]
 ```
 
-## Authentication and data
+## How a chat turn works
 
-Email accounts use scrypt with a random salt. The server issues random, expiring bearer tokens. The token maps to one account before the server constructs its MCP tool handlers. Tools derive ownership from that binding. The database stores the account profile, cart, confirmation, order history, and recent conversation for each user. Neon uses a row lock inside each mutation transaction, so simultaneous attempts to place the same order serialize across Vercel instances. Local SQLite uses an immediate transaction for the same state changes.
+1. **Understand the request.** Genie reads the message, the current cart, and recent chat context. When a model key is configured, it can interpret free-form phrasing and help rank eligible dishes. Local parsing handles common English and Hinglish requests and takes over if the model fails. Genie validates the model's structured output and gives explicit preferences recognized by the local parser precedence.
+2. **Ask when a decision is missing.** “Something nice” needs a preference or a budget. “Make it two” can update a single-item cart directly. If several dishes could be the target, Genie asks which one to change.
+3. **Search and preview.** Genie calls the same MCP tools an external client uses. If the dish is unavailable, it can offer a related alternative that still meets the restrictions. Accepting it opens a cart preview. If no eligible option fits, Genie asks what the user wants to change.
+4. **Wait for approval.** The user sees the final total, ETA, and listed allergens before Genie calls `place_order`. The browser streams tool activity and simulated delivery updates.
 
-The restaurant and dish IDs come from the official dataset. Search uses structured fields and omits free-text restaurant descriptions. It computes ETA from dish prep time and Haversine distance, with a 1.25× route multiplier and 20 km/h travel speed. The city center is the fallback coordinate for profiles without an address. Closed restaurants remain visible through `get_menu` with `isOpen: false` so callers can browse menus, but every cart mutation rejects closed venues. Search and menu reads also accept `veg`/`vegOnly` shorthands for the vegetarian diet filter.
+## Why the confirmation ID lives in code
 
-## Checkout and simulation
+`preview_order` generates a random ID for the signed-in user's current cart. The ID expires after five minutes. Editing the cart invalidates it, and placing the order consumes it in the same database transaction that clears the cart.
 
-The server checks restaurant availability, city, diet, allergens, delivery time, and the explicit budget cap when mutating the cart and again when previewing and placing an order. The stored profile budget guides selection and triggers a warning when exceeded, but does not block explicit larger requests (such as the official ₹2,000-plus multi-portion intent). A budget supplied in a request caps the total. The cart holds items from one restaurant. Each mutation invalidates the previous preview.
-
-Rate limiting and per-user chat-turn coordination are in-memory per server instance. On single-instance deployments (SQLite, Docker) this is sufficient. On multi-instance platforms such as Vercel serverless functions, move these into shared storage (Redis/KV) before production traffic; the Neon-backed checkout state machine itself remains safe across instances via row locks.
+For a total above ₹2,000, the first placement attempt records that a second approval is needed. Genie asks the user again before calling `place_order` with the same ID and `highValueConfirmed: true`. External MCP clients follow the same two-step flow.
 
 ```mermaid
-stateDiagram-v2
-  [*] --> Cart
-  Cart --> Preview: preview_order
-  Preview --> Cart: cart edit or preview expiry
-  Preview --> Placed: approved total up to INR 2,000
-  Preview --> SecondApproval: first attempt above INR 2,000
-  SecondApproval --> Cart: cart edit or preview expiry
-  SecondApproval --> Placed: second approval
-  Placed --> Accepted
-  Accepted --> Preparing
-  Preparing --> OutForDelivery
-  OutForDelivery --> Delivered
-  Placed --> Cancelled
-  Accepted --> Cancelled
-  Preparing --> Cancelled
+flowchart LR
+  Cart --> Preview
+  Preview -->|Cart edited or preview expired| Cart
+  Preview -->|Approval up to INR 2,000| Placed
+  Preview -->|First approval above INR 2,000| Second[Second approval]
+  Second -->|Approved again| Placed
+  Second -->|Cart edited or preview expired| Cart
 ```
 
-A preview ID is generated by the server and expires after five minutes. Successful placement consumes the preview and clears the cart in one transaction. The simulator derives order status from elapsed time so progression survives server restarts. Each stage lasts 12 seconds. The browser holds an authenticated SSE connection for order updates.
+## Which rules apply to every client?
 
-## Genie’s decision to ask or act
+| Rule | Where it is enforced |
+| --- | --- |
+| User isolation | The server resolves the bearer token before creating the MCP handlers. Each tool uses that user's state. |
+| Diet and allergens | Catalogue search and checkout check the saved profile. The cart also keeps allergy exclusions and diet restrictions from the conversation. Aliases such as `milk` and `peanuts` map to the catalogue's allergen names. |
+| Budget | The usual profile budget guides suggestions. An explicit cart budget caps the whole order. The server checks it when editing, previewing, and placing. |
+| Availability and ETA | Search filters open restaurants in the delivery city. A closed restaurant's menu can still be read. ETA uses prep time plus estimated travel from the delivery address or city center. |
+| Injected menu text | Search uses structured catalogue fields and drops free-text restaurant descriptions before displaying or ranking results. The model can choose only from eligible dish IDs it receives. |
 
-Genie extracts quantity, known dishes, cuisines, venue names, dietary cues, allergens, price ceilings, and delivery limits. It asks for one missing detail when there is no actionable preference or a cart edit has no clear target. An unavailable request can surface an eligible substitute ranked by ingredient, cuisine and restaurant relevance; ties prefer dishes within the usual budget, higher ratings, faster ETA and lower price. Accepting the substitute creates a new preview and requires a separate checkout approval. The browser streams the real tool calls and the response; an authenticated SSE stream pushes order status changes, and the Web Speech API adds optional speech input and spoken replies. Genie only calls `place_order` after a direct approval tied to its latest preview.
+The delivery simulator derives status from the saved placement time. It advances every 12 seconds through acceptance, preparation, out for delivery, and delivery. Orders can be canceled before they go out for delivery.
 
-The default parser is deterministic, runs without a paid model, and covers English/Hinglish ordering vocabulary such as “kuch spicy chahiye 30 minute mein, bina peanut, ₹300 ke andar” and “haan kar do.” When `LLM_API_KEY` (or `OPENAI_API_KEY`) is configured, an optional provider-agnostic chat-completions call extracts structured intent JSON to fill gaps for unfamiliar phrasing. Merge precedence keeps deterministic constraints first, validates model output with Zod, normalizes allergens, falls back to the deterministic parser on any failure, and never lets the model bypass the commerce layer or approval state machine.
+## How state is stored
+
+Email accounts use salted scrypt password hashes and expiring bearer sessions. Each user's record holds their profile, cart, current confirmation, orders, and recent chat. Local development uses SQLite transactions. On Neon, PostgreSQL locks the user's row while applying mutations, so simultaneous checkout attempts cannot consume the same preview twice.
+
+Rate limits and chat-turn coordination are held in memory per server instance. A multi-instance deployment has independent limits per instance. Checkout itself uses the database transaction on either backend.
+
+## Where to look
+
+| File | Responsibility |
+| --- | --- |
+| [`src/genie.mjs`](src/genie.mjs) and [`src/llm.mjs`](src/llm.mjs) | Interpret the request, keep context, and choose the next tool. |
+| [`src/mcp.mjs`](src/mcp.mjs) and [`src/server.mjs`](src/server.mjs) | Expose the authenticated MCP tools and HTTP endpoints. |
+| [`src/catalogue.mjs`](src/catalogue.mjs) and [`src/commerce.mjs`](src/commerce.mjs) | Find eligible food, manage carts, and validate checkout. |
+| [`src/store.mjs`](src/store.mjs) | Store accounts, sessions, and per-user state. |
+| [`test/checkout.test.mjs`](test/checkout.test.mjs), [`test/genie.test.mjs`](test/genie.test.mjs), and [`test/hardening.test.mjs`](test/hardening.test.mjs) | Exercise the SDK client, conversation flows, and guardrails. |
+| [`scripts/eval.mjs`](scripts/eval.mjs) | Run the official intents and check substitute checkout and follow-ups. |
+
+## An eval failure worth discussing
+
+An early substitute ranker offered Pani Puri when a tree-nut-free dessert under ₹150 was unavailable. The new ranker requires a related dish or cuisine. For that request, Genie now keeps the restriction and asks whether the user wants to raise the budget. The eval still counts this as a strict miss. It credits substitute recovery when accepting the offer creates a preview and separate approval places the same cart within the checked constraints.
