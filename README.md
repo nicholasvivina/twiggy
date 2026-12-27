@@ -2,6 +2,21 @@
 
 Order food from Twiggy through Genie’s web chat or any MCP client that supports Streamable HTTP and bearer headers. Checkout uses the official Round 2 dataset. Orders and delivery are simulated.
 
+[Live demo](https://twiggy-fawn-five.vercel.app/) · [Public repository](https://github.com/nicholasvivina/twiggy)
+
+## Round 2 requirements
+
+| Requirement | What to try |
+| --- | --- |
+| M1 · Auth and profile | Sign up or log in, then set your delivery city or coordinates, diet, allergens, and usual budget. |
+| M2 · Commerce | Search the six-city catalogue, build a cart, place a simulated order, and watch it progress to delivery. |
+| M3 · MCP | Connect a Streamable HTTP client to `/mcp` with a user bearer token. Discover the eight typed tools and try the preview-to-order flow. |
+| M4 · Genie | Ask for a meal, change the quantity or swap a dish, review the new cart, and approve it before placing the order. |
+| M5 · Guardrails | Try a dish that conflicts with the profile, a cart over the explicit budget, an expired preview, or an order above ₹2,000. |
+| M6 · Evals | Run `npm run eval` to measure all 40 official intents and see strict success and safe substitution results. |
+
+Genie also streams tool activity, supports a simple reorder from order history, and displays live updates for simulated deliveries.
+
 ## Run locally
 
 Use Node.js 22.18 or newer.
@@ -64,15 +79,15 @@ The integration test exercises the official SDK’s Streamable HTTP client again
 
 The eval script runs all 40 official intents against a locally started HTTP server. Set `EVAL_BASE_URL` to rerun it against an existing deployment. It follows confirmations, compares saved items against the source catalogue, and includes response streaming in latency. Zero model cost reflects Genie’s local language parser.
 
-| Metric | Local run |
-| --- | ---: |
-| Strict task success | 35/40 (87.5%) |
-| Substitute checkout success on strict misses | 4/5 |
-| Strict success or completed substitute checkout | 39/40 (97.5%) |
-| Measured constraint violations across both checks | 0 |
-| Average MCP calls per strict intent | 2.38 |
-| Average elapsed time per strict intent | 320.77 ms |
-| Model spend | $0 |
+| Metric | Local run | Production run |
+| --- | ---: | ---: |
+| Strict task success | 35/40 (87.5%) | 35/40 (87.5%) |
+| Substitute checkout success on strict misses | 4/5 | 4/5 |
+| Strict success or completed substitute checkout | 39/40 (97.5%) | 39/40 (97.5%) |
+| Measured constraint violations across both checks | 0 | 0 |
+| Average MCP calls per strict intent | 2.38 | 2.38 |
+| Average elapsed time per strict intent | 320.77 ms | 1,069.10 ms |
+| Model spend | $0 | $0 |
 
 Five strict checks failed on catalogue coverage. The available open restaurants had no paneer biryani in Pune (intent 5), no chicken biryani in Delhi or Pune (15 and 29), and no dessert restaurants in Mumbai or Hyderabad (20 and 34).
 
@@ -95,3 +110,10 @@ Remove-Item Env:TEST_POSTGRES
 Run the included Dockerfile on a single web service with a persistent disk mounted at `/data`. Ensure the service user can write to the volume. Set the health check to `/api/health`, keep the service running, and set `PUBLIC_ORIGIN` to its public HTTPS origin. Set `TRUST_PROXY_HOPS` only when the provider’s reverse proxy topology is known. For a plain Node deployment, set `DATABASE_PATH` to a writable file on the persistent volume and run `npm start`.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the checkout state machine and data decisions.
+
+## How to improve Twiggy
+
+1. **Broaden language coverage.** Add schema-constrained intent parsing for unfamiliar wording, Hinglish, and longer conversations. Keep diet, allergens, budgets, and checkout enforcement in the commerce layer.
+2. **Improve substitutions.** Rank alternatives by cuisine, dish type, spice, and price. When none fits, ask which flexible preference the user wants to change while retaining diet and allergy restrictions. Expand the evals with adversarial and multi-turn requests.
+3. **Improve delivery estimates.** Add address geocoding and road-based travel times. Compare those estimates against the current distance model and track ETA error.
+4. **Harden production operations.** Move rate limits and chat-turn coordination into shared storage, add monitoring for checkout and MCP failures, and run an automated smoke test after each production deploy.
