@@ -64,7 +64,7 @@ const centers = {
 };
 export const profileSchema = z.object({
   diet: z.enum(['veg', 'jain', 'eggetarian', 'nonveg']),
-  allergens: z.array(z.string().trim().min(1).max(50)).max(30),
+  allergens: z.array(z.string().trim().min(1).max(50)).max(30).default([]),
   city: z.string().trim().transform(city => Object.keys(centers).find(name => name.toLowerCase() === city.toLowerCase()) ?? city)
     .refine(city => Object.hasOwn(centers, city), 'Choose one of the six supported cities'),
   budget: z.number().int().positive().max(100000).default(500),

@@ -19,7 +19,7 @@ const allergenAliases = new Map([
   ['milk', 'dairy'], ['eggs', 'egg'], ['soya', 'soy'],
 ]);
 
-function normalizeAllergen(allergen) {
+export function normalizeAllergen(allergen) {
   const name = allergen.trim().toLowerCase();
   return allergenAliases.get(name) ?? name;
 }
@@ -53,15 +53,15 @@ export function getDish(id) {
 export const dishNames = [...new Set(dishes.map(dish => dish.name.split(' (')[0]))];
 export const restaurantNames = restaurants.map(restaurant => restaurant.name);
 
-export function searchDishes(profile, filters = {}) {
+export function searchDishes(profile, filters = {}, { includeClosed = false } = {}) {
   const {
     restaurantId, restaurantName, cuisine, maxPrice = Infinity, minRating = 0,
-    maxEta = Infinity, minSpice = 1, maxSpice = 5, query, extraAllergens, diet,
+    maxEta = Infinity, minSpice = 1, maxSpice = 5, query, extraAllergens, diet, veg,
   } = filters;
   const matches = [];
   for (const dish of dishes) {
     const restaurant = restaurantsById.get(dish.restaurant_id);
-    if (!restaurant.is_open || restaurant.city.toLowerCase() !== profile.city.toLowerCase()) continue;
+    if ((!includeClosed && !restaurant.is_open) || restaurant.city.toLowerCase() !== profile.city.toLowerCase()) continue;
     if (restaurantId && restaurant.id !== restaurantId) continue;
     if (restaurantName && !restaurant.name.toLowerCase().includes(restaurantName.toLowerCase())) continue;
     if (cuisine && !restaurant.cuisine.toLowerCase().includes(cuisine.toLowerCase())) continue;
@@ -70,6 +70,7 @@ export function searchDishes(profile, filters = {}) {
     if (query && !dish.name.toLowerCase().includes(query.toLowerCase())) continue;
     if (dishRejection(profile, dish, extraAllergens)) continue;
     if (diet && !allowedDiet[diet](dish)) continue;
+    if (veg === true && dish.veg_type !== 'veg') continue;
     const eta = deliveryEta(dish, restaurant, profile.address);
     if (eta <= maxEta) matches.push({ dish, restaurant, eta });
   }

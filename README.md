@@ -15,7 +15,7 @@ Order food from Twiggy through Genie’s web chat or any MCP client that support
 | M5 · Guardrails | Try a dish that conflicts with the profile, a cart over the explicit budget, an expired preview, or an order above ₹2,000. |
 | M6 · Evals | Run `npm run eval` to measure all 40 official intents and see strict success and safe substitution results. |
 
-Genie also streams tool activity, supports a simple reorder from order history, and displays live updates for simulated deliveries.
+Genie also streams tool activity, supports a simple reorder from order history, displays live updates for simulated deliveries, understands common Hinglish ordering phrases, and offers optional voice ordering (speech in and spoken replies) in browsers with the Web Speech API. An optional LLM intent layer can extract free-form preferences while all checkout guardrails remain enforced in code.
 
 ## Run locally
 
@@ -28,7 +28,19 @@ npm start
 
 Open `http://localhost:3000`. Choose **Try Genie** to get an isolated demo profile, or sign up to log in again later. The demo search uses a city center until you supply delivery coordinates.
 
-Try: “Something spicy under ₹300 in 30 minutes, no peanuts.” Then say “make it two” or “swap it for something less spicy.” Review the total and say “yes.” Genie streams tool activity, and the order moves through the delivery timeline.
+Try: “Something spicy under ₹300 in 30 minutes, no peanuts.” Then say “make it two” or “swap it for something less spicy.” Review the total and say “yes.” Genie streams tool activity, and the order moves through the delivery timeline. Hinglish also works, for example “kuch spicy chahiye 30 minute mein, bina peanut, ₹300 ke andar” followed by “haan kar do.” In supported browsers, tap the microphone to order by voice and hear Genie’s reply.
+
+### Optional LLM intent parsing
+
+Genie uses a deterministic local parser by default so evals stay reproducible at zero model cost. To let an OpenAI-compatible model fill in unfamiliar phrasing, set:
+
+```sh
+LLM_API_KEY=...            # or OPENAI_API_KEY
+LLM_MODEL=gpt-4o-mini      # provider model id
+LLM_BASE_URL=https://api.openai.com/v1
+```
+
+Set `GENIE_LLM=off` to force the deterministic parser. The model only extracts structured preferences (dish, cuisine, price, ETA, diet, allergens, quantity); it never places orders, and any output that fails schema validation or the request fails is ignored in favor of the deterministic parse. Allergen, diet, budget, confirmation and high-value rules stay in the commerce layer.
 
 ## Connect an MCP client
 
@@ -66,6 +78,8 @@ In MCP Inspector select **Streamable HTTP**, enter `http://localhost:3000/mcp`, 
 
 Use a dish ID from an eligible menu. For orders above ₹2,000, show the additional confirmation request after the first approved placement call. After the user approves again, call `place_order` with the same ID and `highValueConfirmed: true`.
 
+`get_menu` returns a restaurant's profile-compatible menu even while it is closed, with `isOpen: false`; adding any dish from it is rejected. `search_restaurants` and `get_menu` also accept `veg: true` or `vegOnly: true` as shorthand for `diet: "veg"`. A profile's usual budget guides selection and produces a warning when exceeded; an explicit `maxPrice` on the request caps the cart total on every mutation, preview and placement.
+
 The HTTP commerce API exposes `GET /api/restaurants`, `GET /api/restaurants/:id/menu`, `GET /api/cart` and `POST /api/commerce/:tool`. All require a bearer token.
 
 ## Tests and evaluations
@@ -75,23 +89,23 @@ npm test
 npm run eval
 ```
 
-The integration test exercises the official SDK’s Streamable HTTP client against a running server. It verifies the eight schemas, bearer auth, isolation, checkout invalidation, expiry, replay protection, budget and allergen checks, and the second approval.
+The integration test exercises the official SDK’s Streamable HTTP client against a running server. It verifies the eight schemas, bearer auth, isolation, checkout invalidation, expiry, replay protection, budget and allergen checks, and the second approval. `test/genie.test.mjs` covers multi-turn Genie edits, substitutions, clarifications and high-value confirmation, while `test/hardening.test.mjs` covers closed menus, `veg` aliases, injection stripping, allergen aliases, explicit budget caps, optional LLM fail-closed behavior, and Hinglish requests/approvals.
 
-The eval script runs all 40 official intents against a locally started HTTP server. Set `EVAL_BASE_URL` to rerun it against an existing deployment. It follows confirmations, compares saved items against the source catalogue, and includes response streaming in latency. Zero model cost reflects Genie’s local language parser.
+The eval script runs all 40 official intents against a locally started HTTP server. Set `EVAL_BASE_URL` to rerun it against an existing deployment. It follows confirmations, compares saved items against the source catalogue, and includes response streaming in latency. Zero model cost reflects Genie’s local language parser; the optional LLM layer is off unless configured.
 
 | Metric | Local run | Production run |
 | --- | ---: | ---: |
 | Strict task success | 35/40 (87.5%) | 35/40 (87.5%) |
-| Substitute checkout success on strict misses | 4/5 | 4/5 |
-| Strict success or completed substitute checkout | 39/40 (97.5%) | 39/40 (97.5%) |
+| Substitute checkout success on strict misses | 3/5 | 3/5 |
+| Strict success or completed substitute checkout | 38/40 (95%) | 38/40 (95%) |
 | Measured constraint violations across both checks | 0 | 0 |
 | Average MCP calls per strict intent | 2.38 | 2.38 |
-| Average elapsed time per strict intent | 320.77 ms | 1,069.10 ms |
+| Average elapsed time per strict intent | 373.13 ms | 1,069.10 ms |
 | Model spend | $0 | $0 |
 
 Five strict checks failed on catalogue coverage. The available open restaurants had no paneer biryani in Pune (intent 5), no chicken biryani in Delhi or Pune (15 and 29), and no dessert restaurants in Mumbai or Hyderabad (20 and 34).
 
-The `safeRecovery` report follows the five strict misses. For each actionable substitute, it checks that acceptance produces a populated preview, checkout requires separate approval, totals above ₹2,000 require an additional approval, and the placed order matches the preview and respects dietary, allergen, and explicit price constraints. Intents 5, 15, 20 and 29 completed substitute checkout. Intent 34 had no actionable substitute within its budget and profile constraints. Recovery calls and latency are reported per case.
+The `safeRecovery` report follows the five strict misses. For each actionable substitute, it checks that acceptance produces a populated preview, checkout requires separate approval, totals above ₹2,000 require an additional approval, and the placed order matches the preview and respects dietary, allergen, and explicit price constraints. Intents 5, 15 and 29 completed substitute checkout. Intents 20 and 34 had no relevant actionable substitute within their dessert, budget and tree-nut-free constraints. Recovery calls and latency are reported per case.
 
 ## Deploy
 
@@ -113,7 +127,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the checkout state machine and data d
 
 ## How to improve Twiggy
 
-1. **Broaden language coverage.** Add schema-constrained intent parsing for unfamiliar wording, Hinglish, and longer conversations. Keep diet, allergens, budgets, and checkout enforcement in the commerce layer.
+1. **Broaden language coverage.** Extend the optional schema-constrained LLM intent parser and deterministic fallback with more Hinglish, regional-language and longer-conversation coverage, and add LLM-on eval runs alongside the zero-cost baseline. Keep diet, allergens, budgets, and checkout enforcement in the commerce layer.
 2. **Improve substitutions.** Rank alternatives by cuisine, dish type, spice, and price. When none fits, ask which flexible preference the user wants to change while retaining diet and allergy restrictions. Expand the evals with adversarial and multi-turn requests.
 3. **Improve delivery estimates.** Add address geocoding and road-based travel times. Compare those estimates against the current distance model and track ETA error.
 4. **Harden production operations.** Move rate limits and chat-turn coordination into shared storage, add monitoring for checkout and MCP failures, and run an automated smoke test after each production deploy.

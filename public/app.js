@@ -14,13 +14,72 @@ let pending = '';
 let profile;
 let activeOrder;
 let orderStream;
+let voiceReplies = false;
+let listening = false;
+let activeRecognition;
+const Recognition = globalThis.SpeechRecognition ?? globalThis.webkitSpeechRecognition;
+const mic = byId('mic');
+if (Recognition) mic.hidden = false;
+
+function speak(text) {
+  if (!voiceReplies || !('speechSynthesis' in globalThis)) return;
+  speechSynthesis.cancel();
+  const utterance = new SpeechSynthesisUtterance(text);
+  utterance.lang = 'en-IN';
+  speechSynthesis.speak(utterance);
+}
+
+function listen() {
+  if (!Recognition) return;
+  if (listening) {
+    activeRecognition?.stop();
+    return;
+  }
+  const recognition = new Recognition();
+  activeRecognition = recognition;
+  recognition.lang = 'en-IN';
+  recognition.interimResults = false;
+  recognition.maxAlternatives = 1;
+  const originalPlaceholder = input.placeholder;
+  recognition.onstart = () => {
+    listening = true;
+    mic.setAttribute('aria-pressed', 'true');
+    input.placeholder = 'Listening…';
+  };
+  recognition.onresult = event => {
+    const transcript = event.results[0]?.[0]?.transcript?.trim();
+    if (transcript) {
+      voiceReplies = true;
+      input.value = transcript;
+      void send(transcript);
+    }
+  };
+  recognition.onerror = event => {
+    if (event.error === 'not-allowed') turn('Microphone access was blocked. You can still type your order.', 'genie');
+  };
+  recognition.onend = () => {
+    listening = false;
+    mic.setAttribute('aria-pressed', 'false');
+    input.placeholder = originalPlaceholder;
+  };
+  try {
+    recognition.start();
+  } catch {
+    listening = false;
+    mic.setAttribute('aria-pressed', 'false');
+  }
+}
+mic.addEventListener('click', listen);
 
 async function request(path, options = {}) {
   const headers = { ...options.headers };
   if (token) headers.Authorization = `Bearer ${token}`;
   if (options.body) headers['Content-Type'] = 'application/json';
   const response = await fetch(path, { ...options, headers });
-  if (!response.ok) throw new Error((await response.json()).error);
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({}));
+    throw Object.assign(new Error(payload.error ?? 'The server could not complete the request.'), { status: response.status });
+  }
   return response;
 }
 
@@ -136,18 +195,27 @@ async function send(message) {
   try {
     const response = await request('/api/chat', { method: 'POST', body: JSON.stringify({ message }) });
     await readEvents(response, event => {
-      if (event.type === 'tool') trace.append(element('span', (event.ok ? '' : '↺ ') + (labels[event.name] ?? event.name)));
+      if (event.type === 'tool') trace.append(element('span', (event.ok ? '' : '↺ ') + (event.label ?? labels[event.name] ?? event.name)));
       if (event.type === 'delta') body.textContent += event.text;
       if (event.type === 'error') throw new Error(event.message);
       if (event.type === 'done') {
         renderCart(event.cart);
         offerConfirmation(event.kind);
         if (event.order) void track(event.order);
+        speak(event.reply);
       }
       scroll();
     });
   } catch (error) {
-    body.textContent = error.message;
+    if (error.status === 401) {
+      signOut();
+      pending = '';
+      input.value = message;
+      openAccount('demo');
+      byId('account-error').textContent = 'Your session expired. Start a demo or log in, then send your saved message.';
+    } else {
+      body.textContent = error.message;
+    }
   } finally {
     byId('send').disabled = false;
     byId('confirm').disabled = false;
@@ -204,6 +272,8 @@ function signOut() {
   token = null;
   profile = null;
   orderStream?.abort();
+  activeRecognition?.stop();
+  globalThis.speechSynthesis?.cancel();
   byId('where').textContent = '';
   byId('profile').textContent = 'Sign in';
   byId('tracking').hidden = true;
@@ -256,4 +326,6 @@ byId('close-account').addEventListener('click', () => { pending = ''; account.cl
 byId('signout').addEventListener('click', signOut);
 for (const button of byId('modes').children) button.addEventListener('click', () => setMode(button.dataset.mode));
 for (const button of document.querySelectorAll('.prompts button')) button.addEventListener('click', () => void send(button.textContent));
-if (token) loadAccount().catch(signOut);
+if (token) loadAccount().catch(error => {
+  if (error.status === 401) signOut();
+});

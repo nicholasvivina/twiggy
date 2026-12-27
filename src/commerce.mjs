@@ -57,10 +57,10 @@ function cart(state, validate = false) {
   };
 }
 
-function matches(state, args) {
+function matches(state, args, options) {
   return searchDishes(state.profile, {
     ...args, extraAllergens: [...(state.constraints.extraAllergens ?? []), ...(args.extraAllergens ?? [])],
-  }).map(({ dish, restaurant, eta }) => ({ restaurant, dish: { ...dish, eta } }));
+  }, options).map(({ dish, restaurant, eta }) => ({ restaurant, dish: { ...dish, eta } }));
 }
 
 function findOrder(state, orderId) {
@@ -75,15 +75,17 @@ export const commerceTools = {
     input: z.object({
       ...constraints, cuisine: z.string().optional(), query: z.string().optional(),
       restaurantId: id.optional(), restaurantName: z.string().optional(),
+      veg: z.boolean().optional(), vegOnly: z.boolean().optional(),
       minRating: z.number().min(0).max(5).optional(), minSpice: z.number().min(1).max(5).optional(),
       maxSpice: z.number().min(1).max(5).optional(), limit: z.number().int().min(1).max(30).default(10),
     }),
     output: z.object({ restaurants: z.array(z.object({
       id, name: z.string(), city: z.string(), cuisine: z.string(), rating: z.number(), dishes: z.array(dishSchema),
     })) }),
-    async run(user, { limit, ...filters }) {
+    async run(user, { limit, veg, vegOnly, ...filters }) {
       const groups = new Map();
-      for (const { restaurant, dish } of matches(await readUser(user), filters)) {
+      const vegFilter = veg === true || vegOnly === true;
+      for (const { restaurant, dish } of matches(await readUser(user), vegFilter ? { ...filters, diet: 'veg' } : filters)) {
         if (!groups.has(restaurant.id) && groups.size < limit) groups.set(restaurant.id, { ...restaurant, dishes: [] });
         const group = groups.get(restaurant.id);
         if (group && group.dishes.length < 5) group.dishes.push(dish);
@@ -92,14 +94,16 @@ export const commerceTools = {
     },
   },
   get_menu: {
-    description: 'Get dishes compatible with the current profile from a restaurant.',
-    input: z.object({ restaurantId: id, ...constraints }),
+    description: 'Get dishes compatible with the current profile from a restaurant. Closed restaurants still show their menu with isOpen false, but cannot take orders.',
+    input: z.object({ restaurantId: id, ...constraints, veg: z.boolean().optional(), vegOnly: z.boolean().optional() }),
     output: z.object({ restaurantId: id, name: z.string(), isOpen: z.boolean(), dishes: z.array(dishSchema) }),
-    async run(user, { restaurantId, ...filters }) {
+    async run(user, { restaurantId, veg, vegOnly, ...filters }) {
       const restaurant = getRestaurant(restaurantId);
       if (!restaurant) throw new RequestError('Restaurant not found.', 404);
+      const vegFilter = veg === true || vegOnly === true;
       return { restaurantId, name: restaurant.name, isOpen: restaurant.is_open,
-        dishes: matches(await readUser(user), { ...filters, restaurantId }).map(({ dish }) => dish) };
+        dishes: matches(await readUser(user), vegFilter ? { ...filters, restaurantId, diet: 'veg' } : { ...filters, restaurantId },
+          { includeClosed: true }).map(({ dish }) => dish) };
     },
   },
   add_to_cart: {

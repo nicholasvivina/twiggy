@@ -36,12 +36,75 @@ test('Genie separates ETA from budget and keeps allergy exclusions when quantiti
 
 test('an unavailable dish requires separate approvals for a substitute and checkout', async () => {
   const chat = await conversation({ city: 'Delhi', diet: 'nonveg' });
-  assert.equal((await chat.say('Chicken biryani for two')).kind, 'alternative');
+  const offer = await chat.say('Chicken biriyani for two');
+  assert.equal(offer.kind, 'alternative');
+  assert.match(offer.reply, /₹.*estimated in \d+ min\. Listed allergens:/);
   const preview = await chat.say('yes');
   assert.equal(preview.kind, 'preview');
   assert.equal(preview.cart.items[0].quantity, 2);
   assert.deepEqual((await chat.state()).orders, []);
   assert.equal((await chat.say('yes')).kind, 'order');
+});
+
+test('a bare number answers a budget prompt', async () => {
+  const chat = await conversation();
+  assert.equal((await chat.say('something nice')).kind, 'question');
+  const preview = await chat.say('1000');
+  assert.equal(preview.kind, 'preview');
+  assert.ok(preview.cart.total <= 1000);
+  assert.deepEqual((await chat.state()).orders, []);
+});
+
+test('unsupported pizza spellings get a direct answer without an unrelated offer', async () => {
+  const chat = await conversation();
+  for (const request of ['piza', 'pizza']) {
+    const answer = await chat.say(request);
+    assert.equal(answer.kind, 'alternative');
+    assert.match(answer.reply, /couldn’t find pizza/i);
+    assert.equal(answer.offer, undefined);
+  }
+  assert.deepEqual((await chat.state()).cart, []);
+});
+
+test('a vegetarian profile explains the chicken conflict and offers only a related rice dish', async () => {
+  const chat = await conversation();
+  const answer = await chat.say('chicken biriyani for two');
+  assert.equal(answer.kind, 'alternative');
+  assert.match(answer.reply, /vegetarian profile excludes chicken biryani/i);
+  assert.match(answer.reply, /2 × .*rice/i);
+  assert.doesNotMatch(answer.reply, /Dabeli/i);
+  assert.equal((await chat.say('can we order next')).reply, 'Yes. What would you like to order next?');
+  assert.deepEqual((await chat.state()).orders, []);
+});
+
+test('a substitute sharing the requested ingredient wins over an unrelated dish', async () => {
+  const chat = await conversation({ city: 'Pune' });
+  const offer = await chat.say('Order 10 paneer biryanis for the office');
+  assert.equal(offer.kind, 'alternative');
+  assert.match(offer.reply, /10 × .*paneer/i);
+  assert.deepEqual((await chat.state()).cart, []);
+  const preview = await chat.say('yes');
+  assert.equal(preview.kind, 'preview');
+  assert.equal(preview.cart.items[0].quantity, 10);
+  assert.ok(preview.cart.total > 2000);
+  assert.equal((await chat.say('yes')).kind, 'second_confirmation');
+  assert.deepEqual((await chat.state()).orders, []);
+  assert.equal((await chat.say('yes')).kind, 'order');
+});
+
+test('raising the budget after no match preserves the requested diet, exclusions and portions', async () => {
+  const chat = await conversation({ diet: 'nonveg' });
+  const unavailable = await chat.say('Order two spicy vegetarian dishes under 10, no peanuts or dairy');
+  assert.equal(unavailable.kind, 'alternative');
+  assert.deepEqual((await chat.state()).cart, []);
+  const preview = await chat.say('Make the budget 500');
+  assert.equal(preview.kind, 'preview');
+  const [{ dish, quantity }] = preview.cart.items;
+  assert.equal(quantity, 2);
+  assert.equal(dish.veg_type, 'veg');
+  assert.ok(dish.spice_level >= 4 && preview.cart.total <= 500);
+  assert.ok(!dish.allergens.some(allergen => ['peanut', 'dairy'].includes(allergen)));
+  assert.deepEqual((await chat.state()).orders, []);
 });
 
 test('a quantity clarification keeps the requested portions when a dish is named', async () => {
