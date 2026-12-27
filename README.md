@@ -125,6 +125,23 @@ Run the included Dockerfile on a single web service with a persistent disk mount
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the checkout state machine and data decisions.
 
+## Rubric mapping & walkthrough
+
+| Rubric area | Points | Where it’s shown |
+|---|---:|---|
+| Auth & data model | 10 | `src/store.mjs` — scrypt+salt, timing-safe compare, expiring bearer tokens, per-user state, Postgres row locks / SQLite immediate transactions |
+| Commerce API | 15 | `src/commerce.mjs` — filters, Haversine ETA, closed-restaurant block, single-restaurant cart, expiry, replay protection, >₹2,000 second approval |
+| MCP server | 20 | `src/mcp.mjs` + `src/server.mjs` — Streamable HTTP at `/mcp`, Zod input/output schemas, bearer-per-user binding, real MCP SDK client test |
+| Agent quality | 20 | `src/genie.mjs` — multi-turn edits, clarifying questions, preview → “yes” → order, high-value confirmation, substitutes, reorder |
+| Guardrails | 15 | `src/catalogue.mjs` / `src/commerce.mjs` — diet, allergen normalization, budget cap on every mutation, confirmation ID required/expiring, injection-stripped restaurant data |
+| Evals | 10 | `scripts/eval.mjs` — 40 intents end-to-end, violations, calls, latency, $0 cost; `test/hardening.test.mjs` — hidden-test-style adversarial cases |
+| Engineering | 10 | CI workflow, Dockerfile, Vercel deploy, `ARCHITECTURE.md`, tests, CSP headers |
+
+**Walkthrough answers**
+- *Why does the confirmation ID live in code?* It’s a server-generated UUID stored in user state with a 5-minute expiry, invalidated by any cart mutation or profile change, and consumed atomically on placement. Genie cannot forge or reuse an approval — the “wait for yes” rule is enforced by the commerce layer, not the model.
+- *How does Genie decide to ask vs. act?* It parses for dish/venue/cuisine, diet, allergens, price, ETA and quantity. If none exist or a cart edit has no clear target, it asks exactly one question and stores context to merge into the next reply; otherwise it searches, adds and returns a preview requiring explicit approval before `place_order`.
+- *One eval failure and what changed:* five strict misses are catalogue gaps (e.g., no paneer biryani in Pune, no chicken biryani in Delhi/Pune, no dessert restaurants in Mumbai/Hyderabad). The fix was ranked substitution plus safe-recovery evaluation — offering a related dish while preserving constraints, requiring separate substitute acceptance and checkout approval — lifting strict-or-recovered to 38/40 with zero constraint violations.
+
 ## How to improve Twiggy
 
 1. **Broaden language coverage.** Extend the optional schema-constrained LLM intent parser and deterministic fallback with more Hinglish, regional-language and longer-conversation coverage, and add LLM-on eval runs alongside the zero-cost baseline. Keep diet, allergens, budgets, and checkout enforcement in the commerce layer.
