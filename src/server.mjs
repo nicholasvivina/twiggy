@@ -106,8 +106,8 @@ app.put('/api/profile', async (req, res) => {
   res.json(profile);
 });
 app.get('/api/chat', async (req, res) => res.json({
-  messages: (await readUser(req.user)).chat.map(({ message, reply, kind, offer, canChangeBudget, canBrowseMore, budgetPrompt, confirmationId }) =>
-    ({ message, reply, kind, canReviewSubstitute: Boolean(offer), canChangeBudget, canBrowseMore, budgetPrompt, confirmationId })),
+  messages: (await readUser(req.user)).chat.map(({ message, reply, kind, offer, canChangeBudget, canBrowseMore, budgetPrompt, confirmationId, choices, choiceTurnId }) =>
+    ({ message, reply, kind, canReviewSubstitute: Boolean(offer), canChangeBudget, canBrowseMore, budgetPrompt, confirmationId, choices, choiceTurnId })),
 }));
 app.get('/api/cart', async (req, res) => res.json(await callCommerce(req.user, 'view_cart', {})));
 app.get('/api/restaurants', async (req, res) => {
@@ -130,12 +130,13 @@ function stream(res) {
 }
 
 app.post('/api/chat', async (req, res) => {
-  const { message, approval } = z.object({
+  const { message, approval, selection } = z.object({
     message: z.string().trim().min(1).max(1600),
     approval: z.object({ confirmationId: z.uuid(), kind: z.enum(['preview', 'second_confirmation']) }).optional(),
-  }).parse(req.body);
+    selection: z.object({ dishId: z.string().min(1).max(100), turnId: z.uuid() }).optional(),
+  }).refine(data => !(data.approval && data.selection)).parse(req.body);
   const turnId = randomUUID();
-  await updateUser(req.user, state => {
+  const selectedName = await updateUser(req.user, state => {
     if (state.pendingChat?.expiresAt > Date.now()) {
       throw new RequestError('Genie is still replying in another window. Give it a moment, then send your message again.', 409);
     }
@@ -146,12 +147,21 @@ app.post('/api/chat', async (req, res) => {
         throw new RequestError('Your cart preview has changed or expired. Ask Genie to review your cart before confirming.', 409);
       }
     }
+    let chosen;
+    if (selection) {
+      const latest = state.chat.at(-1);
+      chosen = latest?.choices?.find(choice => choice.dishId === selection.dishId);
+      if (latest?.choiceTurnId !== selection.turnId || !chosen) {
+        throw new RequestError('Those menu choices have changed. Ask Genie to show local dishes again.', 409);
+      }
+    }
     state.pendingChat = { id: turnId, expiresAt: Date.now() + 90_000 };
+    return chosen?.name;
   });
   const emit = stream(res);
   try {
-    const answer = await runGenie(req.user, approval ? 'yes' : message, emit, approval);
-    await rememberTurn(req.user, message, answer, turnId);
+    const answer = await runGenie(req.user, approval ? 'yes' : selectedName ?? message, emit, approval, selection);
+    await rememberTurn(req.user, selectedName ?? message, answer, turnId);
     for (const part of answer.reply.match(/\S+\s*/g) ?? []) {
       emit({ type: 'delta', text: part });
       await new Promise(resolve => setTimeout(resolve, 14));
@@ -160,6 +170,7 @@ app.post('/api/chat', async (req, res) => {
     emit({ type: 'done', kind: answer.kind, order: answer.order, reply: answer.reply, cart,
       canReviewSubstitute: Boolean(answer.offer), canChangeBudget: answer.canChangeBudget,
       canBrowseMore: answer.canBrowseMore,
+      choices: answer.choices, choiceTurnId: answer.choices?.length ? turnId : undefined,
       budgetPrompt: answer.budgetPrompt, confirmationId: answer.cart?.confirmationId ?? answer.confirmationId });
   } catch (error) {
     console.error(error);

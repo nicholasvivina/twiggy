@@ -137,6 +137,47 @@ test('all six cities show local choices and Chennai can browse chicken on an unr
   assert.equal(parseRequest('peper chicken').filters.query, 'pepper chicken');
 });
 
+test('a short reply selects the listed menu item and another restaurant leaves the cart intact', async () => {
+  const guest = await conversation({ diet: 'nonveg' });
+  const chicken = await guest.say('chicken');
+  const listed = chicken.reply.match(/(Chettinad Chicken[^,]*?) \(₹([\d,]+)\)/i);
+  assert.ok(listed, chicken.reply);
+  const selected = await guest.say('Chettinad');
+  assert.equal(selected.kind, 'preview');
+  assert.equal(selected.cart.items[0].dish.name, listed[1]);
+  assert.equal(selected.cart.total, Number(listed[2].replaceAll(',', '')));
+
+  const other = await conversation({ diet: 'nonveg' });
+  const start = await other.say('Something spicy under ₹300');
+  assert.equal(start.kind, 'preview');
+  const before = (await other.state()).cart;
+  const requested = await other.say('Butter Chicken');
+  assert.equal(requested.kind, 'alternative');
+  assert.match(requested.reply, /I found Butter Chicken at .*each order uses one restaurant/i);
+  assert.equal(requested.offer, undefined);
+  assert.deepEqual((await other.state()).cart, before);
+});
+
+test('messy follow-ups update portions and check new restrictions against the existing cart', async () => {
+  const chat = await conversation();
+  const first = await chat.say('hey can i get pav baji under 700');
+  assert.equal(first.kind, 'preview');
+  const edited = await chat.say('actually, two portions please');
+  assert.equal(edited.kind, 'preview');
+  assert.deepEqual(edited.cart.items.map(item => [item.dish.id, item.quantity]), [[first.cart.items[0].dish.id, 2]]);
+  const compatible = await chat.say('oh and skip peanuts');
+  assert.equal(compatible.kind, 'preview');
+  assert.equal(compatible.cart.total, edited.cart.total);
+  assert.deepEqual((await chat.state()).constraints.extraAllergens, ['peanut']);
+  const conflict = await chat.say('actually skip dairy too');
+  assert.equal(conflict.kind, 'alternative');
+  assert.match(conflict.reply, /allergen restriction/i);
+  assert.deepEqual((await chat.state()).cart.map(item => [item.dishId, item.quantity]), [[first.cart.items[0].dish.id, 2]]);
+  assert.equal((await chat.state()).confirmation, null);
+  assert.equal((await chat.say('review cart')).kind, 'alternative');
+  assert.deepEqual((await chat.state()).orders, []);
+});
+
 test('a new dish request replaces an earlier failed search without adding unrelated food', async () => {
   const chat = await conversation();
   assert.equal((await chat.say('I want biriyani')).kind, 'alternative');

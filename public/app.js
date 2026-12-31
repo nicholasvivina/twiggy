@@ -178,7 +178,7 @@ async function track(order) {
   }
 }
 
-function renderChatActions(reply, { kind, canReviewSubstitute, canChangeBudget, canBrowseMore, budgetPrompt, confirmationId }) {
+function renderChatActions(reply, { kind, canReviewSubstitute, canChangeBudget, canBrowseMore, budgetPrompt, confirmationId, choices, choiceTurnId }) {
   messages.querySelector('.chat-actions')?.remove();
   const actions = element('div', '', 'chat-actions');
   function add(label, handler, primary = false) {
@@ -188,6 +188,21 @@ function renderChatActions(reply, { kind, canReviewSubstitute, canChangeBudget, 
     actions.append(button);
   }
   if (canReviewSubstitute) add('Review substitute', () => void send('Review substitute'), true);
+  if (choiceTurnId && choices?.length) {
+    const menu = element('ul', '', 'dish-choices');
+    for (const { dishId, name, total } of choices) {
+      const row = element('li');
+      const details = element('span');
+      details.append(element('strong', name), element('span', formatMoney(total)));
+      const button = element('button', 'Choose');
+      button.type = 'button';
+      button.setAttribute('aria-label', `Choose ${name} for ${formatMoney(total)}`);
+      button.addEventListener('click', () => void send(name, undefined, { dishId, turnId: choiceTurnId }));
+      row.append(details, button);
+      menu.append(row);
+    }
+    actions.append(menu);
+  }
   if (canBrowseMore) add('More dishes', () => void send('More dishes'));
   if (confirmationId && ['preview', 'second_confirmation'].includes(kind)) {
     add(kind === 'preview' ? 'Confirm order' : 'Confirm order over ₹2,000',
@@ -201,7 +216,7 @@ function renderChatActions(reply, { kind, canReviewSubstitute, canChangeBudget, 
   if (actions.childElementCount) reply.append(actions);
 }
 
-async function send(message, approval) {
+async function send(message, approval, selection) {
   if (!message || byId('send').disabled) return;
   if (!token) {
     pending = message;
@@ -219,7 +234,7 @@ async function send(message, approval) {
   reply.append(trace, body);
   let streaming = false;
   try {
-    const response = await request('/api/chat', { method: 'POST', body: JSON.stringify({ message, approval }) });
+    const response = await request('/api/chat', { method: 'POST', body: JSON.stringify({ message, approval, selection }) });
     await readEvents(response, event => {
       if (event.type === 'tool') trace.append(element('span', (event.ok ? '' : '↺ ') + (event.label ?? labels[event.name] ?? event.name)));
       if (event.type === 'delta') {
@@ -251,6 +266,8 @@ async function send(message, approval) {
           offerConfirmation();
           renderChatActions(reply, {});
           input.value ||= 'Review cart';
+        } else if (selection) {
+          input.value ||= 'Show local dishes';
         } else {
           input.value ||= message;
         }

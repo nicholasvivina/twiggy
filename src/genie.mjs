@@ -1,4 +1,4 @@
-import { dishNames, getDish, normalizeAllergen, restaurantNames } from './catalogue.mjs';
+import { dishNames, getDish, getRestaurant, normalizeAllergen, restaurantNames } from './catalogue.mjs';
 import { chooseCatalogueDish, llmConfigured, parseWithLlm } from './llm.mjs';
 import { genieClient } from './mcp.mjs';
 import { readUser, updateUser, RequestError } from './store.mjs';
@@ -123,13 +123,14 @@ export function parseRequest(message) {
     .replace(/prawns/g, 'prawn');
 
   const number = text.match(/(?:make (?:it|that)|change (?:it|that) to|for|order|add|get me)\s+(one|two|three|four|five|six|ten|ek|do|teen|char|chaar|paanch|chhe|che|\d{1,3})\b/)?.[1];
-  const portionEdit = text.match(/\b(one|two|three|four|five|six|ten|\d{1,3})\s+(?:portions?|servings?)\s+of\s+(?:it|that)\b/);
+  const portionEdit = text.match(/\b(one|two|three|four|five|six|ten|\d{1,3})\s+(?:portions?|servings?)\s+of\s+(?:it|that)\b/)
+    ?? text.match(/^(?:actually[, ]+)?(one|two|three|four|five|six|ten|\d{1,3})\s+(?:portions?|servings?)(?:\s+please)?[.!? ]*$/);
   const count = number ?? portionEdit?.[1];
   const chart = { peanut: 'peanuts?|groundnuts?|(?<!tree[ _-])nuts?', tree_nut: 'tree[ _-]nuts?|nuts?', dairy: 'dairy|milk',
     egg: 'eggs?', gluten: 'gluten', soy: 'soy|soya', shellfish: 'shellfish' };
   const allergens = Object.values(chart).join('|');
   const exclusion = new RegExp(
-    `\\b(?:no|without|avoid|allergic to|allergy to|bina)\\s+(?:any\\s+)?((?:${allergens})\\b(?:(?:\\s*,\\s*(?:and\\s+)?|\\s+and\\s+|\\s+or\\s+)(?:${allergens})\\b)*)`, 'g',
+    `\\b(?:no|without|avoid|skip|allergic to|allergy to|bina)\\s+(?:any\\s+)?((?:${allergens})\\b(?:(?:\\s*,\\s*(?:and\\s+)?|\\s+and\\s+|\\s+or\\s+)(?:${allergens})\\b)*)`, 'g',
   );
   const lists = [...text.matchAll(exclusion)].map(match => match[1]);
   const allergenSuffix = '(?:[ -]free|\\s+(?:allerg(?:y|ies)|nahi|nahin|mat))';
@@ -259,7 +260,7 @@ function rankSubstitutes(restaurants, filters, quantity, budget, isExcluded, exc
     || b.dish.rating - a.dish.rating || a.dish.eta - b.dish.eta || a.dish.price - b.dish.price);
 }
 
-export async function runGenie(user, message, emit, approval) {
+export async function runGenie(user, message, emit, approval, selection) {
   const state = await readUser(user);
   const latest = state.chat.at(-1);
   const bareBudget = message.trim().match(/^(?:₹|rs\.?\s*|inr\s*)?(\d[\d,]*)(?:\s+rupees)?[.!]?$/i)?.[1];
@@ -268,7 +269,20 @@ export async function runGenie(user, message, emit, approval) {
   const first = parseRequest(budgetAnswer);
   const nextPage = moreDishes.test(first.text) ? latest?.recoveryContext?.browseOffset : undefined;
   const browse = browseDishes.test(first.text) || nextPage !== undefined || /^chicken[.!? ]*$/i.test(first.text);
+  const choiceText = first.text.replace(/[.!?]+$/, '').trim();
+  const listed = !browse && choiceText.length >= 4 && !dishKeywords.includes(choiceText)
+    ? (latest?.recoveryContext?.browseDishIds ?? []).map(getDish).filter(dish => {
+        const name = dish?.name.toLowerCase();
+        return name && (name === choiceText || hasPhrase(name.split(' (')[0], choiceText));
+      })
+    : [];
+  const listedDish = selection && latest?.choiceTurnId === selection.turnId
+    && latest.recoveryContext?.browseDishIds?.includes(selection.dishId)
+    ? getDish(selection.dishId) : listed.length === 1 && !selection ? listed[0] : undefined;
+  if (listedDish) first.filters.query = listedDish.name;
   const region = !first.filters.query || first.filters.query === 'thali' ? mealRegion(first.text) : undefined;
+  const restrictionOnly = state.cart.length && !hasSpecificRequest({ filters: first.filters, constraints: {}, light: first.light })
+    && !browse && !region && !first.quantitySpecified && hasSpecificRequest(first);
   const blockedDish = first.filters.query ?? latest?.recoveryContext?.filters?.query;
   if (state.profile.diet !== 'nonveg' && meatDish.test(blockedDish ?? '')
     && (guestOrder.test(first.text) || (latest?.kind === 'alternative' && keepRequest.test(first.text)))) {
@@ -289,7 +303,7 @@ export async function runGenie(user, message, emit, approval) {
   const base = latest?.kind === 'question' && !checkoutApproval.test(message.trim())
     && !/\b(?:track|cancel|clear cart)\b/.test(first.text)
     ? parseRequest(`${latest.context ?? latest.message} ${budgetAnswer}`) : first;
-  const clarified = region || browse ? first : await parseRequestSmart(budgetAnswer, { profile: state.profile, context, base });
+  const clarified = region || browse || listedDish ? first : await parseRequestSmart(budgetAnswer, { profile: state.profile, context, base });
   const specific = hasSpecificRequest(clarified);
   const previous = !region && ((!browse && (specific || clarified.quantitySpecified)) || nextPage !== undefined)
     ? latest?.recoveryContext : undefined;
@@ -339,6 +353,7 @@ export async function runGenie(user, message, emit, approval) {
     return await preview();
   }
   try {
+    if (selection && !listedDish) return ask('Those menu choices have changed. Ask me to show local dishes again.');
     if (reviewCart.test(message.trim())) return state.cart.length ? await preview() : ask('Your cart is empty. What would you like to try?');
     if (!approval && acknowledgement.test(message.trim())) {
       if (latest?.offer) return { kind: 'alternative', offer: latest.offer, recoveryContext: latest.recoveryContext,
@@ -396,7 +411,7 @@ export async function runGenie(user, message, emit, approval) {
     const edit = modelSwap || (state.cart.length > 0 && (first.portionEdit || (editReference && action === 'edit_cart' && quantitySpecified)))
       || /\b(?:swap|switch|replace|make (?:it|that)|change (?:it|that) to|double (?:it|that)|remove|clear cart)\b/.test(editText)
       || (state.cart.length > 0 && /\b(?:less spicy|less hot|milder|kam spicy|kam teekha)\b/.test(editText));
-    if (edit) {
+    if (edit && !selection && !restrictionOnly) {
       const current = await call('view_cart');
       const [source, target] = text.split(/\b(?:for|with)\b/, 2);
       const sourceQuery = modelSwap && current.items.length === 1 ? undefined : parseRequest(source).filters.query;
@@ -449,6 +464,27 @@ export async function runGenie(user, message, emit, approval) {
     }
     if (!specific && !region && !browse) return { ...ask('What sounds good? Try a dish name, “something spicy,” or a budget like ₹300.'), budgetPrompt: true };
     if (!Number.isInteger(quantity) || quantity < 1 || quantity > 100) return ask('How many portions would you like? Choose 1 to 100.');
+    if (listedDish) {
+      await call('add_to_cart', { dishId: listedDish.id, quantity, ...constraints });
+      return await preview();
+    }
+    if (restrictionOnly) {
+      const item = state.cart[0];
+      try {
+        await call('add_to_cart', { dishId: item.dishId, quantity: item.quantity, mode: 'set', ...constraints }, 'Check your cart');
+      } catch (error) {
+        if (!(error instanceof RequestError)) throw error;
+        await updateUser(user, saved => {
+          if (!saved.cart.length) return;
+          saved.constraints = { ...saved.constraints, ...constraints,
+            extraAllergens: [...new Set([...(saved.constraints.extraAllergens ?? []), ...constraints.extraAllergens])] };
+          saved.confirmation = null;
+        });
+        return { kind: 'alternative', recoveryContext: { quantity, filters: {}, constraints, light, excludeTerms },
+          reply: `${error.message} Which item would you like to change?` };
+      }
+      return await preview();
+    }
     const search = { ...filters, ...state.constraints, ...constraints, limit: 20 };
     const recoveryContext = { quantity, filters, constraints, light, excludeTerms };
     const canChangeBudget = search.maxPrice !== undefined;
@@ -468,15 +504,18 @@ export async function runGenie(user, message, emit, approval) {
       const available = results.flatMap((result, index) => {
         const restaurant = result.restaurants.find(entry => entry.dishes.some(dish => !isExcluded(dish)));
         const dish = restaurant?.dishes.find(candidate => !isExcluded(candidate));
-        return dish ? [`${ideas[index]} from ${restaurant.name} (${money(dish.price * quantity)})`] : [];
+        return dish ? [{ dish, restaurant, label: ideas[index] }] : [];
       });
       const showGuide = !search.extraAllergens.length && !state.profile.allergens.length
         && !search.diet && state.profile.diet !== 'jain';
       return ask(available.length
-        ? `For a meal from ${region}, I found ${list.format(available)}. Which dish would you like?`
+        ? `For a meal from ${region}, I found ${list.format(available.map(({ dish, restaurant, label }) =>
+          `${label} from ${restaurant.name} (${money(dish.price * quantity)})`))}. Which dish would you like?`
         : `I couldn’t find any of the ${region} meal-guide dishes in your current search. ${showGuide
           ? `The guide lists ${list.format(ideas)}. ` : ''}Want to try another state or dish?`,
-      { context: '', recoveryContext: { ...recoveryContext, filters: { ...filters, cuisine: undefined, query: undefined } } });
+      { context: '', choices: available.map(({ dish }) => ({ dishId: dish.id, name: dish.name, total: dish.price * quantity })),
+        recoveryContext: { ...recoveryContext, filters: { ...filters, cuisine: undefined, query: undefined },
+          browseDishIds: available.map(({ dish }) => dish.id) } });
     }
     const browsing = browse || action === 'show_options';
     const matches = await call('search_restaurants', browsing ? { ...search, distinctDishes: true, limit: 30 } : search);
@@ -491,17 +530,32 @@ export async function runGenie(user, message, emit, approval) {
       return ask(page.length
         ? `Here are ${offset ? 'more' : 'some'} dishes available in ${state.profile.city}: ${list.format(names)}. Which one sounds good?`
         : 'I’ve shown the dishes that fit these preferences. Want to change a filter?',
-      { context: '', canBrowseMore, recoveryContext: { ...recoveryContext, browseOffset: canBrowseMore ? end : undefined } });
+      { context: '', canBrowseMore, choices: page.map(dish => ({ dishId: dish.id, name: dish.name, total: dish.price * quantity })),
+        recoveryContext: {
+        ...recoveryContext, browseOffset: canBrowseMore ? end : undefined, browseDishIds: page.map(dish => dish.id),
+      } });
     }
     if (!options.length && (filters.query || filters.restaurantName || filters.cuisine)) {
+      const diet = state.profile.diet;
+      const profileBlocksMeat = diet !== 'nonveg' && meatDish.test(filters.query ?? '');
+      if (current && filters.query && !filters.restaurantName && !profileBlocksMeat) {
+        const elsewhere = await call('search_restaurants', {
+          ...search, restaurantId: undefined,
+          maxPrice: constraints.maxPrice === undefined ? undefined : Math.floor(constraints.maxPrice / quantity),
+        }, 'Check other restaurants');
+        const venue = elsewhere.restaurants.find(restaurant => restaurant.id !== current.restaurantId
+          && restaurant.dishes.some(dish => !isExcluded(dish) && matchesStandaloneRequest(dish, filters.query)));
+        if (venue) {
+          return { kind: 'alternative', recoveryContext,
+            reply: `I found ${filters.query} at ${venue.name}. Your cart is from ${getRestaurant(current.restaurantId).name}, and each order uses one restaurant. Finish or clear this cart before ordering from ${venue.name}.` };
+        }
+      }
       const safe = await call('search_restaurants', {
         ...state.constraints, ...constraints, restaurantId: search.restaurantId, extraAllergens: search.extraAllergens,
         maxPrice: search.maxPrice, maxSpice: search.maxSpice, minSpice: search.minSpice, limit: 20,
       }, 'Check similar dishes');
       const ranked = rankSubstitutes(safe.restaurants, filters, quantity, state.profile.budget,
         isExcluded, state.cart.map(item => item.dishId));
-      const diet = state.profile.diet;
-      const profileBlocksMeat = diet !== 'nonveg' && meatDish.test(filters.query ?? '');
       const subject = filters.query ?? filters.cuisine ?? `food from ${filters.restaurantName}`;
       const explanation = profileBlocksMeat
         ? `Your ${{ veg: 'vegetarian', jain: 'Jain', eggetarian: 'eggetarian' }[diet]} profile excludes ${subject}.`
@@ -553,6 +607,7 @@ export function rememberTurn(user, message, result, turnId) {
     state.chat = [...state.chat, { message, kind: result.kind, reply: result.reply, offer: result.offer, context: result.context,
       editPending: result.editPending, recoveryContext: result.recoveryContext, budgetPrompt: result.budgetPrompt,
       canChangeBudget: result.canChangeBudget, canBrowseMore: result.canBrowseMore,
+      choices: result.choices, choiceTurnId: result.choices?.length ? turnId : undefined,
       confirmationId: result.cart?.confirmationId ?? result.confirmationId }].slice(-30);
   });
 }

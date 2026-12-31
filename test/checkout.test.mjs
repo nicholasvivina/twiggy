@@ -53,6 +53,19 @@ test('overlapping chats isolate accounts and stale preview buttons cannot order'
   }, token));
   assert.equal(placed.kind, 'order');
   assert.equal(placed.order.cart.items[0].quantity, 2);
+
+  const menu = await done(await post('/api/chat', { message: 'Show local dishes under 300' }, other));
+  const choice = menu.choices[0];
+  const selection = { dishId: choice.dishId, turnId: menu.choiceTurnId };
+  assert.equal(menu.cart.items.length, 0);
+  const chosen = await done(await post('/api/chat', { message: choice.name, selection }, other));
+  assert.equal(chosen.kind, 'preview');
+  assert.equal(chosen.order, undefined);
+  assert.equal(chosen.cart.items[0].dish.id, choice.dishId);
+  assert.equal(chosen.cart.total, choice.total);
+  const repeated = await post('/api/chat', { message: choice.name, selection }, other);
+  assert.equal(repeated.status, 409);
+  await repeated.json();
 });
 
 test('remote MCP checkout enforces profile, cart ownership, confirmation and retry rules', async t => {
