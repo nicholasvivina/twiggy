@@ -119,9 +119,10 @@ function renderCart(cart = { items: [], total: 0 }) {
   if (!count) byId('confirm').hidden = true;
 }
 
-function offerConfirmation(kind) {
+function offerConfirmation(kind, confirmationId) {
   const button = byId('confirm');
-  button.hidden = !['preview', 'second_confirmation'].includes(kind);
+  button.hidden = !confirmationId || !['preview', 'second_confirmation'].includes(kind);
+  button.onclick = button.hidden ? null : () => void send('yes', { kind, confirmationId });
   button.textContent = kind === 'second_confirmation' ? 'Confirm order over ₹2,000' : 'Confirm order';
 }
 
@@ -177,7 +178,7 @@ async function track(order) {
   }
 }
 
-function renderChatActions(reply, { kind, canReviewSubstitute, canChangeBudget }) {
+function renderChatActions(reply, { kind, canReviewSubstitute, canChangeBudget, canBrowseMore, budgetPrompt, confirmationId }) {
   messages.querySelector('.chat-actions')?.remove();
   const actions = element('div', '', 'chat-actions');
   function add(label, handler, primary = false) {
@@ -187,16 +188,20 @@ function renderChatActions(reply, { kind, canReviewSubstitute, canChangeBudget }
     actions.append(button);
   }
   if (canReviewSubstitute) add('Review substitute', () => void send('Review substitute'), true);
-  if (kind === 'preview') add('Confirm order', () => void send('yes'), true);
-  if (kind === 'second_confirmation') add('Confirm order over ₹2,000', () => void send('yes'), true);
-  if (canChangeBudget) add('Change budget', () => {
+  if (canBrowseMore) add('More dishes', () => void send('More dishes'));
+  if (confirmationId && ['preview', 'second_confirmation'].includes(kind)) {
+    add(kind === 'preview' ? 'Confirm order' : 'Confirm order over ₹2,000',
+      () => void send('yes', { kind, confirmationId }), true);
+  }
+  if (budgetPrompt) add('Suggest something spicy', () => void send('Something spicy'));
+  if (canChangeBudget || budgetPrompt) add(canChangeBudget ? 'Change budget' : 'Set a budget', () => {
     input.value = 'Budget ';
     input.focus();
   });
   if (actions.childElementCount) reply.append(actions);
 }
 
-async function send(message) {
+async function send(message, approval) {
   if (!message || byId('send').disabled) return;
   if (!token) {
     pending = message;
@@ -210,17 +215,22 @@ async function send(message) {
   turn(message, 'user');
   const reply = turn('', 'genie');
   const trace = element('div', '', 'trace');
-  const body = element('span');
+  const body = element('span', 'Genie is working on your request. You can type your next message while you wait.');
   reply.append(trace, body);
+  let streaming = false;
   try {
-    const response = await request('/api/chat', { method: 'POST', body: JSON.stringify({ message }) });
+    const response = await request('/api/chat', { method: 'POST', body: JSON.stringify({ message, approval }) });
     await readEvents(response, event => {
       if (event.type === 'tool') trace.append(element('span', (event.ok ? '' : '↺ ') + (event.label ?? labels[event.name] ?? event.name)));
-      if (event.type === 'delta') body.textContent += event.text;
+      if (event.type === 'delta') {
+        if (!streaming) body.textContent = '';
+        streaming = true;
+        body.textContent += event.text;
+      }
       if (event.type === 'error') throw new Error(event.message);
       if (event.type === 'done') {
         renderCart(event.cart);
-        offerConfirmation(event.kind);
+        offerConfirmation(event.kind, event.confirmationId);
         renderChatActions(reply, event);
         if (event.order) void track(event.order);
         speak(event.reply);
@@ -236,6 +246,15 @@ async function send(message) {
       byId('account-error').textContent = 'Your session expired. Start a demo or log in, then send your saved message.';
     } else {
       body.textContent = error.message;
+      if (error.status === 409) {
+        if (approval) {
+          offerConfirmation();
+          renderChatActions(reply, {});
+          input.value ||= 'Review cart';
+        } else {
+          input.value ||= message;
+        }
+      }
     }
   } finally {
     byId('send').disabled = false;
@@ -287,7 +306,7 @@ async function loadAccount() {
     if (entry === latest) renderChatActions(reply, cart.items.length ? entry : { ...entry, kind: undefined });
   }
   renderCart(cart);
-  if (cart.items.length) offerConfirmation(history.messages.at(-1)?.kind);
+  offerConfirmation(cart.items.length ? latest?.kind : undefined, latest?.confirmationId);
 }
 
 function signOut() {
@@ -343,7 +362,6 @@ form.addEventListener('submit', async event => {
 });
 
 byId('composer').addEventListener('submit', event => { event.preventDefault(); void send(input.value.trim()); });
-byId('confirm').addEventListener('click', () => void send('yes'));
 byId('profile').addEventListener('click', () => openAccount(token ? 'profile' : 'demo'));
 byId('close-account').addEventListener('click', () => { pending = ''; account.close(); });
 byId('signout').addEventListener('click', signOut);

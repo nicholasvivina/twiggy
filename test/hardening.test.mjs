@@ -58,6 +58,17 @@ test('search supports veg and vegOnly aliases without exposing injected descript
   }
 });
 
+test('MCP vegetarian aliases preserve an explicit Jain filter', async () => {
+  const user = await makeUser({ diet: 'nonveg' });
+  const result = await callCommerce(user, 'search_restaurants', { vegOnly: true, diet: 'jain', limit: 30 });
+  const found = result.restaurants.flatMap(restaurant => restaurant.dishes.map(dish => ({ dish, restaurant })));
+  assert.ok(found.length > 0);
+  assert.ok(found.every(({ dish }) => dish.veg_type === 'veg' && dish.jain_friendly));
+  const menu = await callCommerce(user, 'get_menu', { restaurantId: found[0].restaurant.id, veg: true, diet: 'jain' });
+  assert.ok(menu.dishes.some(dish => dish.id === found[0].dish.id));
+  assert.ok(menu.dishes.every(dish => dish.veg_type === 'veg' && dish.jain_friendly));
+});
+
 test('allergen aliases, diet and explicit budget are enforced before and during checkout', async () => {
   const user = await makeUser({ diet: 'veg', allergens: ['Peanuts', 'milk'] });
   const open = dish => getRestaurant(dish.restaurant_id).is_open && getRestaurant(dish.restaurant_id).city === 'Bengaluru';

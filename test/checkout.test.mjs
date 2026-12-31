@@ -10,6 +10,51 @@ const { app } = await import('../src/server.mjs');
 const { authenticate, updateUser } = await import('../src/store.mjs');
 const { getDish, getRestaurant } = await import('../src/catalogue.mjs');
 
+test('overlapping chats isolate accounts and stale preview buttons cannot order', async t => {
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const profile = { city: 'Bengaluru', diet: 'veg', allergens: [], budget: 500 };
+  async function post(path, data, token) {
+    return fetch(base + path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify(data),
+    });
+  }
+  async function done(response) {
+    assert.equal(response.status, 200);
+    return (await response.text()).split('\n').filter(line => line.startsWith('data: '))
+      .map(line => JSON.parse(line.slice(6))).find(event => event.type === 'done');
+  }
+  const { token } = await (await post('/api/eval/token', profile)).json();
+  const { token: other } = await (await post('/api/eval/token', profile)).json();
+  const first = await post('/api/chat', { message: 'Pav Bhaji' }, token);
+  const [overlap, independent] = await Promise.all([
+    post('/api/chat', { message: 'Make it two' }, token),
+    post('/api/chat', { message: 'Could you help?' }, other),
+  ]);
+  assert.equal(overlap.status, 409);
+  await overlap.json();
+  const otherResult = await done(independent);
+  assert.equal(otherResult.kind, 'question');
+  assert.equal(otherResult.budgetPrompt, true);
+  assert.deepEqual(otherResult.cart.items, []);
+  const original = await done(first);
+  assert.equal(original.kind, 'preview');
+  const updated = await done(await post('/api/chat', { message: 'Make it two' }, token));
+  assert.equal(updated.cart.items[0].quantity, 2);
+  const stale = await post('/api/chat', { message: 'yes', approval: { kind: 'preview', confirmationId: original.confirmationId } }, token);
+  assert.equal(stale.status, 409);
+  await stale.json();
+  const placed = await done(await post('/api/chat', {
+    message: 'yes', approval: { kind: 'preview', confirmationId: updated.confirmationId },
+  }, token));
+  assert.equal(placed.kind, 'order');
+  assert.equal(placed.order.cart.items[0].quantity, 2);
+});
+
 test('remote MCP checkout enforces profile, cart ownership, confirmation and retry rules', async t => {
   const server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');

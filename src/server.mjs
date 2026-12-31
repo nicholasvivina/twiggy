@@ -32,7 +32,6 @@ const credentials = z.object({
   email: z.string().trim().email().max(254).transform(email => email.toLowerCase()),
   password: z.string().min(8).max(128),
 });
-const inbox = new Set();
 const attempts = new Map();
 
 function limitAccountRequests(req, res, next) {
@@ -107,8 +106,8 @@ app.put('/api/profile', async (req, res) => {
   res.json(profile);
 });
 app.get('/api/chat', async (req, res) => res.json({
-  messages: (await readUser(req.user)).chat.map(({ message, reply, kind, offer, canChangeBudget }) =>
-    ({ message, reply, kind, canReviewSubstitute: Boolean(offer), canChangeBudget })),
+  messages: (await readUser(req.user)).chat.map(({ message, reply, kind, offer, canChangeBudget, canBrowseMore, budgetPrompt, confirmationId }) =>
+    ({ message, reply, kind, canReviewSubstitute: Boolean(offer), canChangeBudget, canBrowseMore, budgetPrompt, confirmationId })),
 }));
 app.get('/api/cart', async (req, res) => res.json(await callCommerce(req.user, 'view_cart', {})));
 app.get('/api/restaurants', async (req, res) => {
@@ -131,26 +130,48 @@ function stream(res) {
 }
 
 app.post('/api/chat', async (req, res) => {
-  const { message } = z.object({ message: z.string().trim().min(1).max(1600) }).parse(req.body);
-  if (inbox.has(req.user)) throw new RequestError('Wait for Genie to finish its current reply.', 409);
-  inbox.add(req.user);
+  const { message, approval } = z.object({
+    message: z.string().trim().min(1).max(1600),
+    approval: z.object({ confirmationId: z.uuid(), kind: z.enum(['preview', 'second_confirmation']) }).optional(),
+  }).parse(req.body);
+  const turnId = randomUUID();
+  await updateUser(req.user, state => {
+    if (state.pendingChat?.expiresAt > Date.now()) {
+      throw new RequestError('Genie is still replying in another window. Give it a moment, then send your message again.', 409);
+    }
+    if (approval) {
+      const latest = state.chat.at(-1);
+      if (latest?.kind !== approval.kind || latest.confirmationId !== approval.confirmationId
+        || state.confirmation?.confirmationId !== approval.confirmationId || state.confirmation.expiresAt <= Date.now()) {
+        throw new RequestError('Your cart preview has changed or expired. Ask Genie to review your cart before confirming.', 409);
+      }
+    }
+    state.pendingChat = { id: turnId, expiresAt: Date.now() + 90_000 };
+  });
   const emit = stream(res);
   try {
-    const answer = await runGenie(req.user, message, emit);
-    await rememberTurn(req.user, message, answer);
+    const answer = await runGenie(req.user, approval ? 'yes' : message, emit, approval);
+    await rememberTurn(req.user, message, answer, turnId);
     for (const part of answer.reply.match(/\S+\s*/g) ?? []) {
       emit({ type: 'delta', text: part });
       await new Promise(resolve => setTimeout(resolve, 14));
     }
     const cart = await callCommerce(req.user, 'view_cart', {});
     emit({ type: 'done', kind: answer.kind, order: answer.order, reply: answer.reply, cart,
-      canReviewSubstitute: Boolean(answer.offer), canChangeBudget: answer.canChangeBudget });
+      canReviewSubstitute: Boolean(answer.offer), canChangeBudget: answer.canChangeBudget,
+      canBrowseMore: answer.canBrowseMore,
+      budgetPrompt: answer.budgetPrompt, confirmationId: answer.cart?.confirmationId ?? answer.confirmationId });
   } catch (error) {
     console.error(error);
     emit({ type: 'error', message: 'Genie couldn’t finish that request. Try again.' });
   } finally {
-    inbox.delete(req.user);
-    res.end();
+    try {
+      await updateUser(req.user, state => {
+        if (state.pendingChat?.id === turnId) delete state.pendingChat;
+      });
+    } finally {
+      res.end();
+    }
   }
 });
 

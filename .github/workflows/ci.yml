@@ -16,4 +16,5 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
-      - run: npm run eval
+      - run: node scripts/smoke.mjs
+      - run: npm run eval -- --follow-ups

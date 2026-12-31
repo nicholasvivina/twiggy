@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { normalizeAllergen, dishNames } from './catalogue.mjs';
+import { normalizeAllergen } from './catalogue.mjs';
 
 // Optional, provider-agnostic intent extraction. Genie uses this as the primary
 // language interpreter for free-form messages; every cart and checkout rule
@@ -103,7 +103,6 @@ async function requestJson(systemPrompt, data, fetchImpl = fetch) {
 }
 
 export async function parseWithLlm(message, { context, profile, fetchImpl = fetch } = {}) {
-  const knownDishes = dishNames.slice(0, 60).join(', ');
   const knownCuisines = cuisines.join(', ');
 
   const systemPrompt = [
@@ -115,15 +114,14 @@ export async function parseWithLlm(message, { context, profile, fetchImpl = fetc
     '"constraints":{"maxPrice":number INR,"maxEta":number minutes,"diet":"veg|jain|eggetarian","extraAllergens":string[]},',
     '"light":boolean,"excludeTerms":string[],"suggestions":string[]}',
     `Known cuisines: ${knownCuisines}.`,
-    `Known dishes (pick one that matches the craving when useful): ${knownDishes}.`,
     'Use conversation context to resolve references. Return only changes or preferences expressed in the latest message. Never use the profile’s usual budget as maxPrice. For a budget or quantity update, leave the dish and cuisine omitted.',
-    'Use a known dish for a specific craving. For a broad craving, prefer cuisine or spice filters. Never infer a dish from an allergen or a negative preference.',
+    'Recognize regional Indian dishes, common transliterations, Hinglish, and obvious typos. Preserve the named dish without guessing availability or substituting. For broad cravings, prefer cuisine or spice filters. Never infer a dish from an allergen or negative preference.',
     'Use swap for a request to replace or change the style of a cart item. Use edit_cart with the requested absolute quantity for a quantity change.',
     'Map mild/less spicy to maxSpice 2; spicy/fiery/hot to minSpice 4; light means light:true.',
     'Map allergens to lowercase names: peanut, tree_nut, dairy, egg, gluten, soy, shellfish.',
     'If the user says they dislike something, put it in excludeTerms.',
     'If no clear order intent exists, set action to "ask" and suggestions to helpful next messages.',
-    'Do not invent prices, ETAs, ratings, or restaurants not in the known lists.',
+    'Use restaurant names only when the user names one. Availability, prices, ETAs, and ratings come from catalogue tools.',
   ].join(' ');
 
   const json = await requestJson(systemPrompt, {

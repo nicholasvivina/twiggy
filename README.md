@@ -15,6 +15,10 @@ If a dish is unavailable, **Review substitute** opens a new preview. You approve
 
 Try “kuch spicy chahiye, ₹300 ke andar” for a Hinglish request. The microphone supports spoken orders in browsers with the Web Speech API.
 
+Ask for **Karnataka meal ideas**, **Punjabi lunch under ₹300**, or a meal from any Indian state. Genie checks its regional meal guide against eligible menus in your delivery city. Pick a dish to add it to your cart.
+
+Use **Show local dishes** to browse the menu in Bengaluru, Chennai, Delhi, Hyderabad, Mumbai, or Pune. Add a budget or an allergen exclusion to the request. **More dishes** keeps those filters and shows the next set of dish names.
+
 ## Run locally
 
 Use Node.js 22.18 or newer.
@@ -98,5 +102,13 @@ Remove-Item Env:EVAL_LLM
 - **Vercel** uses the included configuration. Connect Neon and set the pooled `DATABASE_URL` and public `PUBLIC_ORIGIN`. The app creates its tables on first connection.
 - **Docker** uses the included Dockerfile. Mount a writable persistent volume at `/data` and set `PUBLIC_ORIGIN` to the public HTTPS URL.
 - **Verify the deployed revision** with `/api/health`, then repeat the MCP Inspector checkout above against the public URL. To run the eval there, set `EVAL_BASE_URL` to the deployment URL before running `npm run eval`.
+
+For an automated check against the public MCP endpoint, run this in PowerShell. It creates a demo account and places one simulated order.
+
+```powershell
+$env:EVAL_BASE_URL = 'https://twiggy-fawn-five.vercel.app'
+node scripts/smoke.mjs
+Remove-Item Env:EVAL_BASE_URL
+```
 
 See the [architecture guide](ARCHITECTURE.md) for how Genie decides when to ask, how the server handles approval, and what the tests cover.

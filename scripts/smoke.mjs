@@ -1,81 +1,85 @@
-import assert from 'node:assert/strict';
-
-// Production smoke test: runs a full checkout flow against a deployed Twiggy instance
-// using the REST commerce API (same business logic as MCP tools).
-//
-// Usage:
-//   EVAL_BASE_URL=https://twiggy-fawn-five.vercel.app node scripts/smoke.test.mjs
-//
-// Exits non-zero on any failure (suitable for post-deploy verification or CI).
-
-const base = process.env.EVAL_BASE_URL;
-if (!base) {
-  console.error('Set EVAL_BASE_URL to your deployed Twiggy URL (e.g. https://app.vercel.app)');
-  process.exit(1);
-}
-
-async function post(path, body, token) {
-  const headers = { 'Content-Type': 'application/json' };
-  if (token) headers.Authorization = `Bearer ${token}`;
-  const response = await fetch(base + path, { method: 'POST', headers, body: JSON.stringify(body) });
-  if (!response.ok) {
-    const text = await response.text().catch(() => '');
-    throw new Error(`POST ${path}: ${response.status} ${text}`);
-  }
-  return response.json();
-}
+﻿import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
 const profile = { city: 'Bengaluru', diet: 'veg', allergens: ['peanut'], budget: 500 };
+let server;
+const client = new Client({ name: 'Twiggy smoke test', version: '1.0.0' });
+
+async function invoke(name, args = {}) {
+  const result = await client.callTool({ name, arguments: args });
+  assert.ok(!result.isError, `${name}: ${JSON.stringify(result.content)}`);
+  return result.structuredContent;
+}
 
 try {
-  // 1. Health
-  const health = await (await fetch(base + '/api/health')).json();
-  assert.equal(health.ok, true, 'health check failed');
-  console.log('✓ /api/health ok');
+  let base = process.env.EVAL_BASE_URL;
+  if (!base) {
+    process.env.DATABASE_PATH = ':memory:';
+    delete process.env.DATABASE_URL;
+    const { app } = await import('../src/server.mjs');
+    server = app.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    base = `http://127.0.0.1:${server.address().port}`;
+  }
+  base = base.replace(/\/$/, '');
+  const health = await fetch(`${base}/api/health`);
+  assert.ok(health.ok, `Health returned HTTP ${health.status}`);
+  assert.equal((await health.json()).ok, true);
 
-  // 2. Create test user (MCP bearer token)
-  const { token } = await post('/api/eval/token', profile);
-  assert.ok(typeof token === 'string' && token.length > 0, 'no token returned');
-  console.log('✓ /api/eval/token issued bearer token');
+  const auth = await fetch(`${base}/api/eval/token`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(profile),
+  });
+  assert.ok(auth.ok, `Test account creation returned HTTP ${auth.status}`);
+  const { token } = await auth.json();
+  assert.ok(token, 'No bearer token returned');
 
-  // 3. Search restaurants (REST)
-  const search = await post('/api/commerce/search_restaurants', { maxPrice: 300, limit: 5 }, token);
-  assert.ok(Array.isArray(search.restaurants) && search.restaurants.length > 0, 'no restaurants');
-  console.log(`✓ search_restaurants ok (${search.restaurants.length} restaurants)`);
+  const endpoint = new URL(`${base}/mcp`);
+  assert.equal((await fetch(endpoint, { method: 'POST' })).status, 401);
+  await client.connect(new StreamableHTTPClientTransport(endpoint, {
+    requestInit: { headers: { Authorization: `Bearer ${token}` } },
+  }));
+  const { tools } = await client.listTools();
+  assert.equal(tools.length, 8);
+  assert.ok(tools.every(tool => tool.inputSchema && tool.outputSchema));
+  console.log('MCP connected and discovered eight typed tools');
 
-  // 4. Get menu from first restaurant
-  const first = search.restaurants[0];
-  const menu = await post('/api/commerce/get_menu', { restaurantId: first.id }, token);
-  assert.ok(Array.isArray(menu.dishes) && menu.dishes.length > 0, 'no dishes');
-  console.log(`✓ get_menu ok (${menu.dishes.length} dishes from ${first.name})`);
+  const filters = { maxPrice: 300, maxEta: 60 };
+  const { restaurants } = await invoke('search_restaurants', filters);
+  const restaurant = restaurants[0];
+  assert.ok(restaurant, 'No eligible restaurants');
+  assert.equal(restaurant.city, profile.city);
+  const menu = await invoke('get_menu', { restaurantId: restaurant.id, ...filters });
+  assert.ok(menu.isOpen);
+  const dish = menu.dishes[0];
+  assert.ok(dish, 'No eligible dishes');
+  assert.equal(dish.veg_type, 'veg');
+  assert.ok(!dish.allergens.includes('peanut'));
+  assert.ok(dish.price <= filters.maxPrice && dish.eta <= filters.maxEta);
 
-  // 5. Add a compatible dish to cart
-  const dish = menu.dishes.find(d => d.veg_type === 'veg' && !d.allergens.includes('peanut'));
-  assert.ok(dish, 'no veg peanut-free dish found');
-  const cart = await post('/api/commerce/add_to_cart', { dishId: dish.id, quantity: 1 }, token);
-  assert.equal(cart.items.length, 1, 'cart should have 1 item');
-  console.log(`✓ add_to_cart ok (${cart.items[0].dish.name})`);
+  const rejected = await client.callTool({
+    name: 'add_to_cart', arguments: { dishId: dish.id, quantity: 1, maxPrice: dish.price / 2 },
+  });
+  assert.equal(rejected.isError, true, 'Expected a cart over budget to be rejected');
+  assert.deepEqual((await invoke('view_cart')).items, []);
 
-  // 6. Preview checkout (confirmation ID)
-  const preview = await post('/api/commerce/preview_order', {}, token);
-  assert.ok(preview.confirmationId, 'no confirmation ID');
-  assert.equal(preview.items.length, 1, 'preview should have 1 item');
-  console.log(`✓ preview_order ok (confirmation ID, total ₹${preview.total})`);
-
-  // 7. Place order
-  const order = await post('/api/commerce/place_order', { confirmationId: preview.confirmationId }, token);
-  assert.ok(order.orderId, 'no order ID');
-  assert.equal(order.status, 'PLACED', 'order should be PLACED');
-  console.log(`✓ place_order ok (${order.orderId}, status ${order.status})`);
-
-  // 8. Track order
-  const tracked = await post('/api/commerce/track_order', { orderId: order.orderId }, token);
-  assert.equal(tracked.orderId, order.orderId, 'tracked order ID mismatch');
-  console.log(`✓ track_order ok (status ${tracked.status})`);
-
-  console.log('\nSmoke test PASSED — full checkout flow works against', base);
-  process.exit(0);
+  await invoke('add_to_cart', { dishId: dish.id, quantity: 1, ...filters });
+  const preview = await invoke('preview_order');
+  assert.equal(preview.items[0].dish.id, dish.id);
+  assert.equal(preview.total, dish.price);
+  const order = await invoke('place_order', { confirmationId: preview.confirmationId });
+  assert.deepEqual(order.cart.items, preview.items);
+  assert.equal(order.cart.total, preview.total);
+  assert.equal((await invoke('track_order', { orderId: order.orderId })).orderId, order.orderId);
+  console.log(`MCP smoke test passed against ${base}`);
 } catch (error) {
-  console.error('\nSmoke test FAILED:', error.message);
-  process.exit(1);
+  console.error(`MCP smoke test failed: ${error.message}`);
+  process.exitCode = 1;
+} finally {
+  await client.close();
+  server?.closeAllConnections();
+  server?.close();
 }

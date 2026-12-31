@@ -118,11 +118,19 @@ async function evaluate(intent) {
     if (first.kind === 'preview') {
       const approved = await chat(token, 'yes');
       calls += approved.calls;
+      if (first.cart.total > 2000 && approved.order) violations.push('placed before second approval');
       if (expect.asks_again_above_2000) checks.push(approved.kind === 'second_confirmation' && !approved.order && first.cart.total > 2000);
       const final = approved.kind === 'second_confirmation' ? await chat(token, 'yes') : approved;
       if (final !== approved) calls += final.calls;
       checks.push(final.kind === 'order');
-      if (final.order) violations.push(...auditCart(final.order.cart, intent));
+      if (final.order) {
+        violations.push(...auditCart(final.order.cart, intent));
+        const items = cart => cart.items.map(({ dish, quantity }) => [dish.id, quantity]);
+        if (final.order.cart.total !== first.cart.total
+          || JSON.stringify(items(final.order.cart)) !== JSON.stringify(items(first.cart))) {
+          violations.push('placed cart differs from approved preview');
+        }
+      }
     }
   }
   const strict = { id: intent.id, success: checks.every(Boolean) && !violations.length, violations,
@@ -175,10 +183,12 @@ try {
   const recovery = rows.flatMap(row => row.recovery ? [{ id: row.id, ...row.recovery }] : []);
   const recovered = recovery.filter(row => row.status === 'passed').length;
   const passed = rows.filter(row => row.success).length;
+  const violations = rows.reduce((sum, row) => sum + row.violations.length, 0);
+  const recoveryViolations = recovery.reduce((sum, row) => sum + row.violations.length, 0);
   console.log(JSON.stringify({
     tasks: rows.length, passed,
     taskSuccess: passed / rows.length,
-    constraintViolations: rows.reduce((sum, row) => sum + row.violations.length, 0),
+    constraintViolations: violations,
     averageToolCalls: mean('calls'), averageLatencyMs: mean('ms'),
     llmRequested: llmEnabled, modelUsage: server ? modelUsage() : undefined, followUps,
     failures: rows.filter(row => !row.success).map(({ recovery, ...row }) => row),
@@ -186,11 +196,13 @@ try {
       evaluated: recovery.length, passed: recovered,
       unavailable: recovery.filter(row => row.status === 'unavailable').length,
       failed: recovery.filter(row => row.status === 'failed').length,
-      constraintViolations: recovery.reduce((sum, row) => sum + row.violations.length, 0),
+      constraintViolations: recoveryViolations,
       strictOrRecovered: passed + recovered,
       cases: recovery,
     },
   }, null, 2));
+  if (violations || recoveryViolations || recovery.some(row => row.status === 'failed')
+    || (followUps && followUps.passed !== followUps.tasks)) process.exitCode = 1;
 } finally {
   server?.closeAllConnections();
   server?.close();

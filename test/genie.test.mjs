@@ -3,7 +3,8 @@ import { test } from 'node:test';
 
 process.env.DATABASE_PATH = ':memory:';
 const { createUser, authenticate, profileSchema, readUser } = await import('../src/store.mjs');
-const { runGenie, rememberTurn } = await import('../src/genie.mjs');
+const { runGenie, rememberTurn, parseRequest } = await import('../src/genie.mjs');
+const { mealRegion, stateMeals } = await import('../src/regional-meals.mjs');
 
 async function conversation(profile = {}) {
   const token = await createUser(profileSchema.parse({ city: 'Bengaluru', diet: 'veg', allergens: [], budget: 500, ...profile }));
@@ -32,6 +33,17 @@ test('Genie separates ETA from budget and keeps allergy exclusions when quantiti
   assert.notEqual(updated.cart.confirmationId, initial.cart.confirmationId);
   assert.deepEqual((await chat.state()).orders, []);
   assert.equal((await chat.say('yes')).kind, 'order');
+});
+
+test('Genie understands nut-free, named allergies and hour-based delivery limits', async () => {
+  const chat = await conversation();
+  const preview = await chat.say('Something spicy, nut-free, within an hour. I have an egg allergy.');
+  assert.equal(preview.kind, 'preview');
+  assert.ok(preview.cart.eta <= 60);
+  assert.deepEqual((await chat.state()).constraints.extraAllergens, ['peanut', 'tree_nut', 'egg']);
+  assert.equal((await chat.state()).constraints.maxEta, 60);
+  assert.equal((await chat.state()).constraints.maxPrice, undefined);
+  assert.ok(preview.cart.items.every(({ dish }) => !dish.allergens.some(allergen => ['peanut', 'tree_nut', 'egg'].includes(allergen))));
 });
 
 test('an unavailable dish requires separate approvals for a substitute and checkout', async () => {
@@ -67,6 +79,81 @@ test('unsupported pizza spellings get a direct answer without an unrelated offer
   assert.deepEqual((await chat.state()).cart, []);
 });
 
+test('typos in full requests preserve the dish and its constraints', async () => {
+  const parsed = parseRequest('Can I get masla dosa under ₹500, no peanuts?');
+  assert.equal(parsed.filters.query.toLowerCase(), 'masala dosa');
+  assert.equal(parsed.constraints.maxPrice, 500);
+  assert.deepEqual(parsed.constraints.extraAllergens, ['peanut']);
+  assert.equal(parseRequest('smaosa chahiye').filters.query.toLowerCase(), 'samosa');
+  assert.equal(parseRequest('Can I get litti chokha under ₹500?').filters.query, 'litti chokha');
+  assert.equal(parseRequest('hello').filters.query, undefined);
+  const chat = await conversation();
+  const regional = await chat.say('Can I get litti chokha under ₹500?');
+  assert.equal(regional.kind, 'alternative');
+  assert.match(regional.reply, /couldn’t find litti chokha/i);
+  assert.equal(regional.canChangeBudget, false);
+  assert.deepEqual((await chat.state()).cart, []);
+});
+
+test('regional meal guides cover all states and show real local options before adding anything', async () => {
+  assert.equal(Object.keys(stateMeals).length, 28);
+  for (const state of Object.keys(stateMeals)) assert.equal(mealRegion(`${state} meal ideas`), state);
+  assert.equal(mealRegion('Punjabi lunch'), 'Punjab');
+  const chat = await conversation();
+  const guide = await chat.say('Karnataka meal ideas under ₹300, no peanuts');
+  assert.equal(guide.kind, 'question');
+  assert.match(guide.reply, /I found .*masala dosa/i);
+  assert.deepEqual((await chat.state()).cart, []);
+  const selected = await chat.say('Masala Dosa');
+  assert.equal(selected.kind, 'preview');
+  assert.ok(selected.cart.total <= 300);
+  assert.deepEqual((await chat.state()).constraints.extraAllergens, ['peanut']);
+  const unavailable = await (await conversation()).say('Odia meal ideas');
+  assert.equal(unavailable.kind, 'question');
+  assert.match(unavailable.reply, /couldn’t find.*Odisha.*Dalma/i);
+});
+
+test('all six cities show local choices and Chennai can browse chicken on an unrestricted profile', async () => {
+  for (const city of ['Bengaluru', 'Chennai', 'Delhi', 'Hyderabad', 'Mumbai', 'Pune']) {
+    const chat = await conversation({ city });
+    const options = await chat.say('Show local dishes under ₹500, no peanuts');
+    assert.equal(options.kind, 'question');
+    assert.match(options.reply, new RegExp(`available in ${city}`, 'i'));
+    assert.equal(options.canBrowseMore, true);
+    const more = await chat.say('More dishes');
+    assert.match(more.reply, /more dishes available/i);
+    assert.notEqual(more.reply, options.reply);
+    for (const reply of [options.reply, more.reply]) {
+      const prices = [...reply.matchAll(/₹([\d,]+)/g)].map(match => Number(match[1].replaceAll(',', '')));
+      assert.ok(prices.length > 0 && prices.every(price => price <= 500));
+    }
+    assert.deepEqual((await chat.state()).cart, []);
+  }
+  const guest = await conversation({ city: 'Chennai', diet: 'nonveg' });
+  const chicken = await guest.say('chicken');
+  assert.equal(chicken.kind, 'question');
+  assert.match(chicken.reply, /chicken/i);
+  assert.deepEqual((await guest.state()).cart, []);
+  assert.equal(parseRequest('peper chicken').filters.query, 'pepper chicken');
+});
+
+test('a new dish request replaces an earlier failed search without adding unrelated food', async () => {
+  const chat = await conversation();
+  assert.equal((await chat.say('I want biriyani')).kind, 'alternative');
+  const samosa = await chat.say('samosa');
+  assert.equal(samosa.kind, 'alternative');
+  assert.match(samosa.reply, /couldn’t find samosa/i);
+  assert.deepEqual((await chat.state()).cart, []);
+  assert.equal((await chat.say('Veg noodles')).kind, 'preview');
+  const cart = (await chat.state()).cart;
+  const sambar = await chat.say('sambar');
+  assert.equal(sambar.kind, 'alternative');
+  assert.match(sambar.reply, /couldn’t find sambar/i);
+  assert.deepEqual((await chat.state()).cart, cart);
+  assert.equal((await chat.say('hello')).kind, 'question');
+  assert.deepEqual((await chat.state()).cart, cart);
+});
+
 test('a vegetarian profile explains the chicken conflict and offers only a related rice dish', async () => {
   const chat = await conversation();
   const answer = await chat.say('chicken biriyani for two');
@@ -75,6 +162,44 @@ test('a vegetarian profile explains the chicken conflict and offers only a relat
   assert.match(answer.reply, /2 × .*rice/i);
   assert.doesNotMatch(answer.reply, /Dabeli/i);
   assert.equal((await chat.say('can we order next')).reply, 'Yes. What would you like to order next?');
+  assert.deepEqual((await chat.state()).orders, []);
+});
+
+test('Genie handles a request for a friend without relaxing the current profile', async () => {
+  const chat = await conversation();
+  assert.equal((await chat.say('masala dosa')).kind, 'preview');
+  const before = await chat.state();
+  assert.equal((await chat.say('chicken biriyani')).kind, 'alternative');
+  const followUp = await chat.say('but still i want');
+  assert.match(followUp.reply, /chicken biryani.*separate Try Genie profile/i);
+  assert.match((await chat.say('it is for my friend')).reply, /own allergens/i);
+  assert.match((await chat.say('chicken biryani for my friend')).reply, /separate Try Genie profile/i);
+  const after = await chat.state();
+  assert.deepEqual(after.cart, before.cart);
+  assert.deepEqual(after.profile, before.profile);
+  assert.deepEqual(after.orders, []);
+});
+
+test('acknowledgements and unavailable rice requests leave the cart alone', async () => {
+  const chat = await conversation();
+  const start = await chat.say('idli');
+  assert.equal(start.kind, 'preview');
+  assert.equal((await chat.say('ok')).confirmationId, start.cart.confirmationId);
+  assert.deepEqual((await chat.state()).orders, []);
+  assert.equal((await chat.say('chicken biriyani')).kind, 'alternative');
+  const acknowledgement = await chat.say('ok');
+  assert.equal(acknowledgement.kind, 'question');
+  assert.equal(acknowledgement.cart, undefined);
+  const before = (await chat.state()).cart;
+  const curdRice = await chat.say('curd rice');
+  assert.equal(curdRice.kind, 'alternative');
+  assert.match(curdRice.reply, /couldn’t find curd rice/i);
+  assert.deepEqual((await chat.state()).cart, before);
+  const vegBiryani = parseRequest('veg biriyani');
+  assert.equal(vegBiryani.filters.query, 'biryani');
+  assert.equal(vegBiryani.constraints.diet, 'veg');
+  const search = await chat.say('veg biriyani');
+  assert.doesNotMatch(search.reply, /egg biryani/i);
   assert.deepEqual((await chat.state()).orders, []);
 });
 

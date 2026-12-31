@@ -52,7 +52,7 @@ The delivery simulator derives status from the saved placement time. It advances
 
 Email accounts use salted scrypt password hashes and expiring bearer sessions. Each user's record holds their profile, cart, current confirmation, orders, and recent chat. Local development uses SQLite transactions. On Neon, PostgreSQL locks the user's row while applying mutations, so simultaneous checkout attempts cannot consume the same preview twice.
 
-Rate limits and chat-turn coordination are held in memory per server instance. A multi-instance deployment has independent limits per instance. Checkout itself uses the database transaction on either backend.
+Each account holds a short-lived chat reservation in the database. This lets different users chat at the same time and keeps two windows on the same account from editing the conversation at once. The browser's confirmation buttons send the preview ID and approval step they showed, so an old window cannot confirm an updated cart. Sign-in rate limits are still per server instance.
 
 ## Where to look
 

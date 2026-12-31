@@ -76,19 +76,26 @@ export const commerceTools = {
       ...constraints, cuisine: z.string().optional(), query: z.string().optional(),
       restaurantId: id.optional(), restaurantName: z.string().optional(),
       veg: z.boolean().optional(), vegOnly: z.boolean().optional(),
+      distinctDishes: z.boolean().default(false),
       minRating: z.number().min(0).max(5).optional(), minSpice: z.number().min(1).max(5).optional(),
       maxSpice: z.number().min(1).max(5).optional(), limit: z.number().int().min(1).max(30).default(10),
     }),
     output: z.object({ restaurants: z.array(z.object({
       id, name: z.string(), city: z.string(), cuisine: z.string(), rating: z.number(), dishes: z.array(dishSchema),
     })) }),
-    async run(user, { limit, veg, vegOnly, ...filters }) {
+    async run(user, { limit, veg, vegOnly, distinctDishes, ...filters }) {
       const groups = new Map();
+      const displayedNames = new Set();
       const vegFilter = veg === true || vegOnly === true;
-      for (const { restaurant, dish } of matches(await readUser(user), vegFilter ? { ...filters, diet: 'veg' } : filters)) {
+      for (const { restaurant, dish } of matches(await readUser(user), { ...filters, veg: vegFilter })) {
+        const name = dish.name.toLowerCase().split(' (')[0];
+        if (distinctDishes && displayedNames.has(name)) continue;
         if (!groups.has(restaurant.id) && groups.size < limit) groups.set(restaurant.id, { ...restaurant, dishes: [] });
         const group = groups.get(restaurant.id);
-        if (group && group.dishes.length < 5) group.dishes.push(dish);
+        if (group && group.dishes.length < 5) {
+          group.dishes.push(dish);
+          if (distinctDishes) displayedNames.add(name);
+        }
       }
       return { restaurants: [...groups.values()] };
     },
@@ -102,7 +109,7 @@ export const commerceTools = {
       if (!restaurant) throw new RequestError('Restaurant not found.', 404, 'RESTAURANT_NOT_FOUND');
       const vegFilter = veg === true || vegOnly === true;
       return { restaurantId, name: restaurant.name, isOpen: restaurant.is_open,
-        dishes: matches(await readUser(user), vegFilter ? { ...filters, restaurantId, diet: 'veg' } : { ...filters, restaurantId },
+        dishes: matches(await readUser(user), { ...filters, restaurantId, veg: vegFilter },
           { includeClosed: true }).map(({ dish }) => dish) };
     },
   },
